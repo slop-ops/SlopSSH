@@ -16,6 +16,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify release version matches git tag
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CARGO_VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          TAURI_VERSION=$(jq -r '.version' crates/slopssh-tauri/tauri.conf.json)
+          PKG_VERSION=$(jq -r '.version' frontend/package.json)
+
+          echo "Tag version:    $TAG_VERSION"
+          echo "Cargo version:  $CARGO_VERSION"
+          echo "Tauri version:  $TAURI_VERSION"
+          echo "Npm version:    $PKG_VERSION"
+
+          MISMATCH=0
+          if [ "$CARGO_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Cargo.toml version ($CARGO_VERSION) does not match tag version ($TAG_VERSION)"
+            MISMATCH=1
+          fi
+          if [ "$TAURI_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::tauri.conf.json version ($TAURI_VERSION) does not match tag version ($TAG_VERSION)"
+            MISMATCH=1
+          fi
+          if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::frontend/package.json version ($PKG_VERSION) does not match tag version ($TAG_VERSION)"
+            MISMATCH=1
+          fi
+
+          if [ $MISMATCH -ne 0 ]; then
+            exit 1
+          fi
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -223,6 +253,11 @@ jobs:
           find artifacts -type f ! -name "*${VERSION}*" -exec echo "Removing stale artifact: {}" \; -exec rm -f {} +
           echo "Artifacts to publish:"
           find artifacts -type f
+          COUNT=$(find artifacts -type f | wc -l)
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No artifacts found matching version ${VERSION} to publish!"
+            exit 1
+          fi
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -231,6 +266,7 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             artifacts/linux/**/*.deb
             artifacts/linux/**/*.AppImage

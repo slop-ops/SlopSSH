@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-09-22
+
+### Added
+- System font picker in Settings with cross-platform native font discovery (`get_system_fonts`)
+- Canvas-based monospace font width measurement and spacing fallback in `fonts.ts`
+- Unit test suite for system font discovery and metric calculations in `fonts.test.ts`
+
+### Fixed
+- Terminal tab switching and focus management to prevent blank panes and input routing issues
+- Monospace font rendering and alignment inconsistencies in xterm across custom font selections
+- GitHub Actions release pipeline safeguards against mismatched release versions and empty artifact uploads
+
 ## [0.5.1] - 2026-09-18
 
 ### Added

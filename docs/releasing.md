@@ -13,7 +13,7 @@ recipe. CI runs it too.
 
 The DEB, AppImage, Arch, NSIS and MSI packages, `dependency-inventory.json`,
 `SHA256SUMS` and, when signing is configured, `SHA256SUMS.asc`. A draft without
-both signatures is titled **UNSIGNED**.
+both signatures is titled **beta**.
 
 ## Signing
 
@@ -30,6 +30,21 @@ Signing steps run only when the matching secret exists. The project ships no key
 
 Certificates that live only in a hardware token or cloud HSM cannot be exported
 as `.pfx` and need a different signing step.
+
+## Publishing a beta
+
+Unsigned builds are titled **beta** and stay drafts, visible to maintainers only.
+Install the packages from the draft, then edit the release in GitHub, keep
+**Set as a pre-release** ticked and publish it. Do not tick **latest**: the app
+announces only the latest stable release, so users of 0.5.2 are not told about a
+beta, and beta testers are not told about the next one.
+
+Every release needs a new number, also after a beta: 0.6.0, then 0.6.1. Windows
+installers accept no `-beta` suffix, and the same number twice looks like no
+update.
+
+CI builds all packages on every push to `main`, so check that it passed before
+tagging. The notes of a release are its section in `CHANGELOG.md`.
 
 ## Promoting
 

@@ -9,6 +9,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     name: Test & Lint
@@ -19,12 +23,14 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.16.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install system dependencies
         if: runner.os == 'Linux'
@@ -37,15 +43,10 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Cache cargo registry
-        uses: actions/cache@v5
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -62,16 +63,16 @@ jobs:
           python3 -m unittest discover -s scripts/tests
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: bash scripts/ci-run.sh cargo fmt --check
 
       - name: Run clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: bash scripts/ci-run.sh cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run tests
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/slopssh-config
           XDG_DATA_HOME: ${{ runner.temp }}/slopssh-data
-        run: cargo test --locked --workspace
+        run: bash scripts/ci-run.sh cargo test --locked --workspace
 
       - name: Parse the Windows Explorer launch collector
         if: runner.os == 'Windows'
@@ -90,27 +91,27 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo install -d -m 0755 /run/sshd
-          python3 scripts/run-openssh-fixture.py
+          bash scripts/ci-run.sh python3 scripts/run-openssh-fixture.py
 
       - name: Run route, authentication and forwarding fixture
         if: runner.os == 'Linux'
-        run: python3 scripts/run-routes-fixture.py
+        run: bash scripts/ci-run.sh python3 scripts/run-routes-fixture.py
 
       - name: Run file transfer fixture
         if: runner.os == 'Linux'
-        run: python3 scripts/run-sftp-files-fixture.py
+        run: bash scripts/ci-run.sh python3 scripts/run-sftp-files-fixture.py
 
       - name: Run remote tools fixture
         if: runner.os == 'Linux'
-        run: python3 scripts/run-tools-fixture.py
+        run: bash scripts/ci-run.sh python3 scripts/run-tools-fixture.py
 
       - name: Run frontend tests
         working-directory: frontend
-        run: npm test
+        run: bash ../scripts/ci-run.sh npm test
 
       - name: Check frontend
         working-directory: frontend
-        run: npm run check
+        run: bash ../scripts/ci-run.sh npm run check
 
       - name: Install browser
         working-directory: frontend
@@ -122,7 +123,7 @@ jobs:
 
       - name: Save browser failure details
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-${{ runner.os }}
           path: |
@@ -138,12 +139,14 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.16.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install system dependencies
         if: runner.os == 'Linux'
@@ -157,15 +160,10 @@ jobs:
           components: clippy
           targets: wasm32-unknown-unknown
 
-      - name: Cache cargo registry
-        uses: actions/cache@v5
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-plugins-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-plugins-
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: Build frontend
         working-directory: frontend
@@ -174,13 +172,13 @@ jobs:
           npm run build
 
       - name: Run clippy with the plugin runtime
-        run: cargo clippy --locked --workspace --all-targets --features plugins -- -D warnings
+        run: bash scripts/ci-run.sh cargo clippy --locked --workspace --all-targets --features plugins -- -D warnings
 
       - name: Run tests with the plugin runtime
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/slopssh-config
           XDG_DATA_HOME: ${{ runner.temp }}/slopssh-data
-        run: cargo test --locked --workspace --features plugins
+        run: bash scripts/ci-run.sh cargo test --locked --workspace --features plugins
 
       - name: Build, install and run the example plugin
         if: runner.os == 'Linux'
@@ -188,25 +186,34 @@ jobs:
           SLOPSSH_HELLO_PLUGIN_DIR: ${{ runner.temp }}/plugins/hello
         run: |
           scripts/build-plugins.sh --out "$RUNNER_TEMP/plugins"
-          cargo test --locked -p slopssh-core --features plugins --lib hello_example -- --ignored
+          bash scripts/ci-run.sh cargo test --locked -p slopssh-core --features plugins --lib hello_example -- --ignored
 
   policy:
     name: Licences, sources and shipped dependencies
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.16.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked --version 0.22.3
+        env:
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name=cargo-deny-0.22.3-x86_64-unknown-linux-musl
+          curl -fsSLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$name.tar.gz"
+          echo "$SHA256  $name.tar.gz" | sha256sum -c
+          tar -xzf "$name.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1 "$name/cargo-deny"
+          rm "$name.tar.gz"
 
       # Advisories run in audit.yml, which also gates stable promotion.
       - name: Check licences, bans and sources

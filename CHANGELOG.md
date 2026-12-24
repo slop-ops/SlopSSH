@@ -5,7 +5,9 @@ All notable changes to SlopSSH (Rust/Tauri rewrite) will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
-Tested on Linux from source only. See [PLAN.md](PLAN.md#status) for what is open.
+
+## [0.6.0] - 2026-12-25
+A beta. It has been used on one Linux machine only; Windows and the installers are new ground.
 
 ### Added
 - Split panes: nested, movable, zoomable, with local and remote shells side by side, restored after a restart. Remote panes come back offline and connect on request.

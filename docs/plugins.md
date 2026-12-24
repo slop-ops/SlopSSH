@@ -7,7 +7,7 @@ ABI can change between releases.
 
 ```sh
 cd crates/slopssh-tauri
-cargo tauri build --features plugins      # or: cargo tauri dev --features plugins
+../../frontend/node_modules/.bin/tauri build --features plugins   # or: tauri dev --features plugins
 ```
 
 Without the feature there is no Wasm runtime, no plugin command and no plugin

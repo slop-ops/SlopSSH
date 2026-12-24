@@ -1,16 +1,15 @@
 # Setup
 
-SlopSSH is in development. **No installed package has been tested**: CI is
-configured to build the packages below, and the steps follow from that
-configuration, not from an install that was tried. Use disposable hosts,
-profiles and files. Back up first if you already run 0.5.2: see
-[recovery and rollback](recovery.md).
+0.6 is a beta. GitHub builds the packages below; only the Arch package is also
+installed there, to check that every library it needs is present. Back up
+first if you already run 0.5.2: see [recovery and rollback](recovery.md).
 
 ## Install a package
 
-Packages are attached to draft GitHub releases by the tag workflow, or can be
-downloaded as workflow artifacts. They are not signed. Compare the checksum if
-one is published with the build you received.
+Packages are on the [releases page](https://github.com/slop-ops/SlopSSH/releases).
+They are not signed: Windows SmartScreen shows a warning, where **More info → Run
+anyway** continues. To check a download, compare it with `SHA256SUMS` from the
+same release.
 
 | Package | Install | Remove |
 |---|---|---|
@@ -31,8 +30,7 @@ The Arch package and the AUR recipe are described in
 
 ## Build from source
 
-You need stable Rust (edition 2024), Node 22.12 or newer with npm, and Tauri
-CLI 2. On Windows use the MSVC toolchain, Visual Studio C++ build tools, the
+You need stable Rust (edition 2024) and Node 22.12 or newer with npm. On Windows use the MSVC toolchain, Visual Studio C++ build tools, the
 Windows SDK and WebView2. On Ubuntu install what CI installs:
 
 ```sh
@@ -43,11 +41,11 @@ sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev librsvg
 Then, on either system:
 
 ```sh
-cargo install tauri-cli --version "^2" --locked
 npm ci --prefix frontend
 cd crates/slopssh-tauri
-cargo tauri dev      # development window; Vite listens on port 1420
-cargo tauri build    # packages in target/release/bundle/
+alias tauri=../../frontend/node_modules/.bin/tauri
+tauri dev      # development window; Vite listens on port 1420
+tauri build    # packages in target/release/bundle/
 ```
 
 ## First connection

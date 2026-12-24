@@ -6,10 +6,11 @@ host, forwarding, X11 and import limits are in the
 
 ## Testing and platforms
 
-- No installed package has been tested on any system. Windows behaviour is
-  unverified. There is no macOS package.
+- 0.6 is a beta. It has been used on one Linux machine, from source. Windows and
+  the installed packages are what the beta tests. There is no macOS package.
 - Packages are not signed.
-- No usability study or pilot has been run yet.
+- No usability study has been run. An eight-hour load test was not run either; one
+  hour was.
 - Performance was [measured](baselines/linux-candidate/README.md) on one Linux
   machine. Stopping endless output with Ctrl+C over SSH took up to 0.4 s, and
   memory used by closed tabs is mostly kept for new ones.

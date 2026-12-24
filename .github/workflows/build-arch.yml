@@ -15,7 +15,7 @@ jobs:
       - name: Install packaging tools
         run: pacman -Syu --noconfirm --needed git python desktop-file-utils
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -39,7 +39,7 @@ jobs:
       - name: Build and verify the Arch package
         shell: bash
         run: |
-          runuser -u builder -- bash -c 'cd "$1" && makepkg --noconfirm' bash "$ARCH_BUILD_DIR"
+          bash scripts/ci-run.sh runuser -u builder -- bash -c 'cd "$1" && makepkg --noconfirm' bash "$ARCH_BUILD_DIR"
           package="$ARCH_BUILD_DIR/$ARCH_PACKAGE"
           test -s "$package"
           pacman -U --noconfirm "$package"
@@ -52,7 +52,7 @@ jobs:
           fi
           install -Dm644 "$package" "arch-packages/$ARCH_PACKAGE"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: arch-artifacts
           path: arch-packages/*.pkg.tar.zst

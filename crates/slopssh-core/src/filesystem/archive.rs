@@ -11,6 +11,7 @@ use crate::file_transfer::error::{ErrorKind, TransferError};
 use crate::file_transfer::journal::{Journal, Owner};
 use crate::file_transfer::paths;
 use crate::file_transfer::sftp::Remote;
+use crate::ssh::channel::open_session_channel;
 use crate::ssh::connection::ClientHandler;
 use crate::utils::shell_escape;
 
@@ -126,7 +127,9 @@ async fn execute(handle: &Handle<ClientHandler>, command: &str, what: &str) -> R
         TransferError::new(ErrorKind::Lost, format!("{what} failed: {error}"))
     };
     let run = async {
-        let mut channel = handle.channel_open_session().await.map_err(lost)?;
+        let mut channel = open_session_channel(handle)
+            .await
+            .map_err(|error| TransferError::other(format!("{what} failed: {error}")))?;
         channel.exec(true, command).await.map_err(lost)?;
         let mut output = Vec::new();
         let mut status = None;

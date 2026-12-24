@@ -16,25 +16,26 @@ use slopssh_core::file_transfer::paths;
 use slopssh_core::file_transfer::progress::{
     ConflictResolution, Stamp, TransferDirection, TransferProgress, TransferRequest,
 };
-use slopssh_core::file_transfer::sftp::{Remote, SshConnector, SshHandle};
+use slopssh_core::file_transfer::sftp::{Remote, SshConnector};
 use slopssh_core::session::folder::SessionFolder;
+use slopssh_core::ssh::session_manager::Transport;
 
 use crate::AppState;
 
 /// Dropped files cross the webview boundary in memory, so they stay small.
 const MAX_DROPPED_BYTES: usize = 100 * 1024 * 1024;
 
-pub(crate) async fn ssh_handle(app: &tauri::AppHandle, session_id: &str) -> Option<SshHandle> {
+pub(crate) async fn transport(app: &tauri::AppHandle, session_id: &str) -> Option<Transport> {
     let state = app.state::<AppState>();
     let manager = state.ssh_manager.lock().await;
-    manager.get_handle(session_id)
+    manager.transport(session_id).ok()
 }
 
 pub(crate) fn connector(app: &tauri::AppHandle, session_id: &str) -> SshConnector {
     let (app, session_id) = (app.clone(), session_id.to_string());
     SshConnector::new(move || {
         let (app, session_id) = (app.clone(), session_id.clone());
-        async move { ssh_handle(&app, &session_id).await }
+        async move { transport(&app, &session_id).await }
     })
 }
 

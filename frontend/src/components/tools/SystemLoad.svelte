@@ -1,9 +1,17 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
-  import * as api from '$lib/api/invoke'
+  import { onDestroy, untrack } from 'svelte'
+  import { toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
+  import { errorText } from '$lib/tools/errors'
+  import { drawGraph, sampleIndex } from '$lib/tools/graph'
+  import { formatBytes, loadRates, parseLoadSample, percent, type LoadSample } from '$lib/tools/load'
+  import { createRequestScope } from '$lib/tools/requests'
+  import PanelStatus from './shared/PanelStatus.svelte'
 
-  let { sessionId }: { sessionId: string } = $props()
+  const INTERVAL_MS = 2000
+  const HISTORY = 60
+
+  let { sessionId, isVisible = true }: { sessionId: string; isVisible?: boolean } = $props()
 
   let cpuHistory = $state<number[]>([])
   let memHistory = $state<number[]>([])
@@ -23,18 +31,10 @@
   let diskRead = $state(0)
   let diskWrite = $state(0)
 
-  let loading = $state(false)
   let error = $state('')
   let running = $state(false)
-  let interval: ReturnType<typeof setInterval> | undefined = $state()
-
-  let prevCpuIdle = $state(0)
-  let prevCpuTotal = $state(0)
-  let prevNetRx = $state(0)
-  let prevNetTx = $state(0)
-  let prevDiskRead = $state(0)
-  let prevDiskWrite = $state(0)
-  let hasPrevSample = $state(false)
+  let sampledAt = $state<number | null>(null)
+  let previous: { sample: LoadSample; at: number } | null = null
 
   let tooltipX = $state(0)
   let tooltipY = $state(0)
@@ -47,125 +47,61 @@
   let netCanvas: HTMLCanvasElement | undefined = $state()
   let diskCanvas: HTMLCanvasElement | undefined = $state()
 
-  function clearPolling() {
-    if (interval) {
-      clearInterval(interval)
-      interval = undefined
-    }
-  }
+  const scope = untrack(() => createRequestScope(sessionId, toolCancel))
+  onDestroy(scope.dispose)
 
-  let isSampling = false
   async function sample() {
-    if (!sessionId || isSampling) return
-    isSampling = true
+    if (scope.pending() > 0) return
     try {
-      const result = await api.remoteExec(
-        sessionId,
-        `grep 'cpu ' /proc/stat 2>/dev/null; free 2>/dev/null | grep -E 'Mem|Swap'; cat /proc/net/dev 2>/dev/null | grep -E 'eth|ens|enp|wlan|wlp'; cat /proc/diskstats 2>/dev/null | grep -E 'sd[a-z]|nvme[0-9]n[0-9] ' | head -5`,
-        5,
-      )
-      parseStats(result.stdout)
+      const result = await scope.run((requestId) => toolSnapshot(sessionId, requestId, 'load'))
+      if (!result) return
+      record(parseLoadSample(result.stdout))
       error = ''
     } catch (e) {
-      error = String(e)
-    } finally {
-      isSampling = false
+      // Stop rather than repeat a failing command every two seconds.
+      error = errorText(e)
+      running = false
     }
   }
 
-  function parseStats(output: string) {
-    const lines = output.split('\n').filter((l: string) => l.trim())
-
-    let newCpuIdle = 0
-    let newCpuTotal = 0
-    let newNetRx = 0
-    let newNetTx = 0
-    let newDiskRead = 0
-    let newDiskWrite = 0
-
-    for (const line of lines) {
-      if (line.startsWith('cpu ')) {
-        const parts = line.trim().split(/\s+/)
-        const idle = parseInt(parts[4]) || 0
-        const total = parts.slice(1).reduce((s: number, v: string) => s + (parseInt(v) || 0), 0)
-        newCpuIdle = idle
-        newCpuTotal = total
-      }
-      if (line.startsWith('Mem:')) {
-        const parts = line.trim().split(/\s+/)
-        const total = parseInt(parts[1]) || 1
-        const used = parseInt(parts[2]) || 0
-        mem = Math.round((used / total) * 100)
-        memTotal = formatBytes(total * 1024)
-        memUsed = formatBytes(used * 1024)
-      }
-      if (line.startsWith('Swap:')) {
-        const parts = line.trim().split(/\s+/)
-        const total = parseInt(parts[1]) || 1
-        const used = parseInt(parts[2]) || 0
-        swap = total > 0 ? Math.round((used / total) * 100) : 0
-      }
-      if (line.match(/^\s*(eth|ens|enp|wlan|wlp)/)) {
-        const parts = line.trim().split(/\s+/)
-        if (parts.length >= 10) {
-          newNetRx += parseInt(parts[1]) || 0
-          newNetTx += parseInt(parts[9]) || 0
-        }
-      }
-      if (line.match(/^\s*\d+\s+\d+\s+(sd[a-z]|nvme)/)) {
-        const parts = line.trim().split(/\s+/)
-        if (parts.length >= 14) {
-          newDiskRead += parseInt(parts[5]) || 0
-          newDiskWrite += parseInt(parts[9]) || 0
-        }
-      }
+  // Polls only while monitoring is on and the panel is visible.
+  $effect(() => {
+    if (!running || !isVisible) return
+    untrack(sample)
+    const timer = setInterval(sample, INTERVAL_MS)
+    return () => {
+      clearInterval(timer)
+      scope.cancelAll()
     }
+  })
 
-    if (hasPrevSample) {
-      const cpuDelta = newCpuTotal - prevCpuTotal
-      const cpuIdleDelta = newCpuIdle - prevCpuIdle
-      cpu = cpuDelta > 0 ? Math.round(((cpuDelta - cpuIdleDelta) / cpuDelta) * 100) : 0
-
-      const netRxDelta = newNetRx - prevNetRx
-      const netTxDelta = newNetTx - prevNetTx
-      netRx = Math.max(0, netRxDelta / 2)
-      netTx = Math.max(0, netTxDelta / 2)
-
-      const diskReadDelta = newDiskRead - prevDiskRead
-      const diskWriteDelta = newDiskWrite - prevDiskWrite
-      diskRead = Math.max(0, diskReadDelta / 2)
-      diskWrite = Math.max(0, diskWriteDelta / 2)
+  function record(next: LoadSample) {
+    const at = Date.now()
+    sampledAt = at
+    mem = percent(next.memUsed, next.memTotal)
+    memTotal = formatBytes(next.memTotal * 1024)
+    memUsed = formatBytes(next.memUsed * 1024)
+    swap = percent(next.swapUsed, next.swapTotal)
+    if (previous) {
+      const rates = loadRates(previous.sample, next, (at - previous.at) / 1000)
+      cpu = rates.cpu
+      netRx = rates.netRx
+      netTx = rates.netTx
+      diskRead = rates.diskRead
+      diskWrite = rates.diskWrite
+      cpuHistory = [...cpuHistory, cpu].slice(-HISTORY)
+      memHistory = [...memHistory, mem].slice(-HISTORY)
+      swapHistory = [...swapHistory, swap].slice(-HISTORY)
+      netRxHistory = [...netRxHistory, netRx].slice(-HISTORY)
+      netTxHistory = [...netTxHistory, netTx].slice(-HISTORY)
+      diskReadHistory = [...diskReadHistory, diskRead].slice(-HISTORY)
+      diskWriteHistory = [...diskWriteHistory, diskWrite].slice(-HISTORY)
     }
-
-    prevCpuIdle = newCpuIdle
-    prevCpuTotal = newCpuTotal
-    prevNetRx = newNetRx
-    prevNetTx = newNetTx
-    prevDiskRead = newDiskRead
-    prevDiskWrite = newDiskWrite
-    hasPrevSample = true
-
-    cpuHistory = [...cpuHistory, cpu].slice(-60)
-    memHistory = [...memHistory, mem].slice(-60)
-    swapHistory = [...swapHistory, swap].slice(-60)
-    netRxHistory = [...netRxHistory, netRx].slice(-60)
-    netTxHistory = [...netTxHistory, netTx].slice(-60)
-    diskReadHistory = [...diskReadHistory, diskRead].slice(-60)
-    diskWriteHistory = [...diskWriteHistory, diskWrite].slice(-60)
-
-    drawAllGraphs()
+    previous = { sample: next, at }
   }
 
-  function formatBytes(bytes: number): string {
-    if (bytes === 0) return '0 B'
-    const units = ['B', 'KB', 'MB', 'GB', 'TB']
-    const i = Math.floor(Math.log(bytes) / Math.log(1024))
-    return (bytes / Math.pow(1024, i)).toFixed(1) + ' ' + units[i]
-  }
-
-  function formatRate(bytesPerSec: number): string {
-    return formatBytes(bytesPerSec) + '/s'
-  }
+  const formatRate = (bytesPerSecond: number) => `${formatBytes(bytesPerSecond)}/s`
+  const formatPercent = (value: number) => `${value}%`
 
   function getStats(data: number[]): { min: number; max: number; avg: number } {
     if (data.length === 0) return { min: 0, max: 0, avg: 0 }
@@ -175,145 +111,40 @@
     return { min, max, avg }
   }
 
-  function drawGraph(
-    canvas: HTMLCanvasElement,
-    data: number[],
-    maxVal: number,
-    color: string,
-    fillColor: string,
-  ) {
-    const rect = canvas.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx || data.length < 2) return
-
-    const dpr = window.devicePixelRatio || 1
-    canvas.width = rect.width * dpr
-    canvas.height = rect.height * dpr
-    ctx.scale(dpr, dpr)
-
-    const w = rect.width
-    const h = rect.height
-    const padLeft = 40
-    const padRight = 10
-    const padTop = 10
-    const padBottom = 20
-    const graphW = w - padLeft - padRight
-    const graphH = h - padTop - padBottom
-
-    ctx.clearRect(0, 0, w, h)
-
-    ctx.strokeStyle = 'rgba(128,128,128,0.15)'
-    ctx.lineWidth = 1
-    for (let i = 0; i <= 4; i++) {
-      const y = padTop + (graphH / 4) * i
-      ctx.beginPath()
-      ctx.moveTo(padLeft, y)
-      ctx.lineTo(padLeft + graphW, y)
-      ctx.stroke()
-
-      ctx.fillStyle = 'rgba(128,128,128,0.5)'
-      ctx.font = '10px monospace'
-      ctx.textAlign = 'right'
-      const val = Math.round(maxVal - (maxVal / 4) * i)
-      ctx.fillText(maxVal > 1000 ? formatRate(val) : val + '%', padLeft - 4, y + 3)
+  // Redraws whenever a history or a canvas changes.
+  $effect(() => {
+    const seconds = INTERVAL_MS / 1000
+    if (cpuCanvas) {
+      drawGraph(cpuCanvas, [{ data: cpuHistory, color: '#61afef', fill: 'rgba(97,175,239,0.1)' }], 100, formatPercent, seconds)
     }
-
-    const step = graphW / (data.length - 1)
-    const points: [number, number][] = data.map((v, i) => [
-      padLeft + i * step,
-      padTop + graphH - (v / maxVal) * graphH,
-    ])
-
-    ctx.beginPath()
-    ctx.moveTo(points[0][0], points[0][1])
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i][0], points[i][1])
+    if (memCanvas) {
+      drawGraph(memCanvas, [{ data: memHistory, color: '#98c379', fill: 'rgba(152,195,121,0.1)' }], 100, formatPercent, seconds)
     }
-    ctx.strokeStyle = color
-    ctx.lineWidth = 1.5
-    ctx.stroke()
-
-    ctx.lineTo(points[points.length - 1][0], padTop + graphH)
-    ctx.lineTo(points[0][0], padTop + graphH)
-    ctx.closePath()
-    ctx.fillStyle = fillColor
-    ctx.fill()
-
-    ctx.fillStyle = 'rgba(128,128,128,0.4)'
-    ctx.font = '9px monospace'
-    ctx.textAlign = 'center'
-    const timeLabels = [0, Math.floor(data.length / 2), data.length - 1]
-    for (const idx of timeLabels) {
-      const x = padLeft + idx * step
-      const secsAgo = (data.length - 1 - idx) * 2
-      ctx.fillText(secsAgo === 0 ? 'now' : `-${secsAgo}s`, x, h - 4)
-    }
-  }
-
-  function drawAllGraphs() {
-    if (cpuCanvas) drawGraph(cpuCanvas, cpuHistory, 100, '#61afef', 'rgba(97,175,239,0.1)')
-    if (memCanvas) drawGraph(memCanvas, memHistory, 100, '#98c379', 'rgba(152,195,121,0.1)')
     if (netCanvas) {
-      const maxNet = Math.max(...netRxHistory, ...netTxHistory, 1024)
-      drawGraph(netCanvas, netRxHistory, maxNet, '#61afef', 'rgba(97,175,239,0.1)')
-      const ctx = netCanvas.getContext('2d')
-      if (ctx) {
-        const dpr = window.devicePixelRatio || 1
-        const rect = netCanvas.getBoundingClientRect()
-        const w = rect.width
-        const h = rect.height
-        const padLeft = 40
-        const padRight = 10
-        const padTop = 10
-        const padBottom = 20
-        const graphW = w - padLeft - padRight
-        const graphH = h - padTop - padBottom
-        const step = graphW / (netTxHistory.length - 1)
-        const points: [number, number][] = netTxHistory.map((v, i) => [
-          padLeft + i * step,
-          padTop + graphH - (v / maxNet) * graphH,
-        ])
-        ctx.beginPath()
-        ctx.moveTo(points[0][0], points[0][1])
-        for (let i = 1; i < points.length; i++) {
-          ctx.lineTo(points[i][0], points[i][1])
-        }
-        ctx.strokeStyle = '#e5c07b'
-        ctx.lineWidth = 1.5
-        ctx.stroke()
-      }
+      drawGraph(
+        netCanvas,
+        [
+          { data: netRxHistory, color: '#61afef', fill: 'rgba(97,175,239,0.1)' },
+          { data: netTxHistory, color: '#e5c07b' },
+        ],
+        Math.max(...netRxHistory, ...netTxHistory, 1024),
+        formatRate,
+        seconds,
+      )
     }
     if (diskCanvas) {
-      const maxDisk = Math.max(...diskReadHistory, ...diskWriteHistory, 1024)
-      drawGraph(diskCanvas, diskReadHistory, maxDisk, '#98c379', 'rgba(152,195,121,0.1)')
-      const ctx = diskCanvas.getContext('2d')
-      if (ctx) {
-        const rect = diskCanvas.getBoundingClientRect()
-        const w = rect.width
-        const h = rect.height
-        const padLeft = 40
-        const padRight = 10
-        const padTop = 10
-        const padBottom = 20
-        const graphW = w - padLeft - padRight
-        const graphH = h - padTop - padBottom
-        const step = graphW / (diskWriteHistory.length - 1)
-        const points: [number, number][] = diskWriteHistory.map((v, i) => [
-          padLeft + i * step,
-          padTop + graphH - (v / maxDisk) * graphH,
-        ])
-        ctx.beginPath()
-        ctx.moveTo(points[0][0], points[0][1])
-        for (let i = 1; i < points.length; i++) {
-          ctx.lineTo(points[i][0], points[i][1])
-        }
-        ctx.strokeStyle = '#e06c75'
-        ctx.lineWidth = 1.5
-        ctx.stroke()
-      }
+      drawGraph(
+        diskCanvas,
+        [
+          { data: diskReadHistory, color: '#98c379', fill: 'rgba(152,195,121,0.1)' },
+          { data: diskWriteHistory, color: '#e06c75' },
+        ],
+        Math.max(...diskReadHistory, ...diskWriteHistory, 1024),
+        formatRate,
+        seconds,
+      )
     }
-  }
+  })
 
   function handleGraphHover(
     e: MouseEvent,
@@ -322,23 +153,17 @@
     metric: string,
     isRate: boolean,
   ) {
-    const canvas = e.currentTarget as HTMLCanvasElement
-    const rect = canvas.getBoundingClientRect()
-    const padLeft = 40
-    const padRight = 10
-    const graphW = rect.width - padLeft - padRight
-    const x = e.clientX - rect.left - padLeft
-    const idx = Math.round((x / graphW) * (data.length - 1))
-
-    if (idx >= 0 && idx < data.length) {
-      tooltipX = e.clientX - rect.left
-      tooltipY = e.clientY - rect.top - 30
-      tooltipValue = isRate ? formatRate(data[idx]) : data[idx] + '%'
-      tooltipVisible = true
-      tooltipMetric = metric
-    } else {
+    const rect = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect()
+    const index = sampleIndex(e.clientX - rect.left, rect.width, data.length)
+    if (index === null) {
       tooltipVisible = false
+      return
     }
+    tooltipX = e.clientX - rect.left
+    tooltipY = e.clientY - rect.top - 30
+    tooltipValue = isRate ? formatRate(data[index]) : formatPercent(data[index])
+    tooltipVisible = true
+    tooltipMetric = metric
   }
 
   function hideTooltip() {
@@ -346,15 +171,14 @@
   }
 
   function start() {
+    error = ''
+    previous = null
     running = true
-    sample()
-    clearPolling()
-    interval = setInterval(sample, 2000)
   }
 
   function stop() {
     running = false
-    clearPolling()
+    scope.cancelAll()
   }
 
   function resetHistory() {
@@ -365,17 +189,8 @@
     netTxHistory = []
     diskReadHistory = []
     diskWriteHistory = []
-    hasPrevSample = false
-    drawAllGraphs()
+    previous = null
   }
-
-  $effect(() => {
-    drawAllGraphs()
-  })
-
-  onDestroy(() => {
-    clearPolling()
-  })
 </script>
 
 <div class="system-load" role="region" aria-label="System load monitoring">
@@ -389,8 +204,10 @@
   </div>
 
   {#if error}
-    <div class="error">{error}</div>
+    <div class="error" role="alert">{error}</div>
   {/if}
+
+  <PanelStatus {sampledAt} failed={!!error} {isVisible} staleAfterMs={10_000} />
 
   <div class="gauges">
     <div class="gauge">

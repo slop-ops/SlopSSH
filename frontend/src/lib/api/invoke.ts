@@ -12,7 +12,6 @@ import type {
   SshKeyInfo,
   EditorInfo,
   PluginInfo,
-  RemoteExecResult,
   ConnectionPhase,
   ConnectResult,
   TabState,
@@ -179,30 +178,6 @@ export async function updateSnippet(snippet: Snippet): Promise<void> {
 
 export async function deleteSnippet(snippetId: string): Promise<void> {
   return invoke('delete_snippet', { snippetId })
-}
-
-export function readLogTail(sessionId: string, path: string, lines: number): Promise<{ stdout: string; exitCode: number }> {
-  return invoke('read_log_tail', { sessionId, path, lines })
-}
-
-export function searchRemoteFiles(sessionId: string, directory: string, pattern: string, content: string, limit: number): Promise<{ stdout: string; exitCode: number }> {
-  return invoke('search_remote_files', { sessionId, directory, pattern, content, limit })
-}
-
-export function analyzeRemoteDirectory(sessionId: string, path: string): Promise<{ stdout: string }> {
-  return invoke('analyze_remote_directory', { sessionId, path })
-}
-
-export function signalRemoteProcess(sessionId: string, pid: number, signal: number): Promise<void> {
-  return invoke('signal_remote_process', { sessionId, pid, signal })
-}
-
-export async function remoteExec(
-  sessionId: string,
-  command: string,
-  timeoutSecs?: number,
-): Promise<RemoteExecResult> {
-  return invoke('remote_exec', { sessionId, command, timeoutSecs: timeoutSecs ?? null })
 }
 
 export async function listLocalKeys(): Promise<SshKeyInfo[]> {

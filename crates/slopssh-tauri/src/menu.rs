@@ -4,6 +4,8 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+/// Menu items carry no accelerators: the webview owns every key binding, so a
+/// shortcut can be rebound, never fires twice and never takes a key from a shell.
 pub fn create_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, tauri::Error> {
     let file_menu = Submenu::with_items(
         app,
@@ -19,9 +21,9 @@ pub fn create_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, tauri::Error> {
                 None::<&str>,
             )?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "close_tab", "Close Tab", true, Some("Ctrl+W"))?,
+            &MenuItem::with_id(app, "close_tab", "Close Tab", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Quit", true, Some("Ctrl+Q"))?,
+            &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
         ],
     )?;
 
@@ -30,12 +32,12 @@ pub fn create_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, tauri::Error> {
         "Edit",
         true,
         &[
-            &MenuItem::with_id(app, "copy", "Copy", true, Some("Ctrl+Shift+C"))?,
-            &MenuItem::with_id(app, "paste", "Paste", true, Some("Ctrl+Shift+V"))?,
+            &MenuItem::with_id(app, "copy", "Copy", true, None::<&str>)?,
+            &MenuItem::with_id(app, "paste", "Paste", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "select_all", "Select All", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "settings", "Settings", true, Some("Ctrl+,"))?,
+            &MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?,
         ],
     )?;
 
@@ -44,20 +46,14 @@ pub fn create_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, tauri::Error> {
         "View",
         true,
         &[
-            &MenuItem::with_id(
-                app,
-                "toggle_sidebar",
-                "Toggle Sidebar",
-                true,
-                Some("Ctrl+B"),
-            )?,
+            &MenuItem::with_id(app, "toggle_sidebar", "Toggle Sidebar", true, None::<&str>)?,
             &MenuItem::with_id(app, "local_terminal", "Local Terminal", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "zoom_in", "Zoom In", true, Some("Ctrl+="))?,
-            &MenuItem::with_id(app, "zoom_out", "Zoom Out", true, Some("Ctrl+-"))?,
-            &MenuItem::with_id(app, "zoom_reset", "Reset Zoom", true, Some("Ctrl+0"))?,
+            &MenuItem::with_id(app, "zoom_in", "Zoom In", true, None::<&str>)?,
+            &MenuItem::with_id(app, "zoom_out", "Zoom Out", true, None::<&str>)?,
+            &MenuItem::with_id(app, "zoom_reset", "Reset Zoom", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "fullscreen", "Toggle Fullscreen", true, Some("F11"))?,
+            &MenuItem::with_id(app, "fullscreen", "Toggle Fullscreen", true, None::<&str>)?,
         ],
     )?;
 

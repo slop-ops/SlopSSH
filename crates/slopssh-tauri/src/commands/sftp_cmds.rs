@@ -1,11 +1,12 @@
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use russh_sftp::client::SftpSession;
 use tauri::State;
 use tokio::sync::Mutex;
 
 use crate::AppState;
+use crate::state::{SftpHandle, close_sftp};
 
 fn validate_path(path: &str) -> Result<String, String> {
     slopssh_core::utils::validate_sftp_path(path)
@@ -22,24 +23,43 @@ async fn get_sftp(
     Ok(entry.clone())
 }
 
+/// How long an idle SFTP channel may take to answer before it is replaced.
+const SFTP_PROBE: Duration = Duration::from_secs(5);
+
+async fn is_usable(sftp: &SftpHandle) -> bool {
+    // Busy means an operation is running on it, so it stays.
+    let Ok(guard) = sftp.try_lock() else {
+        return true;
+    };
+    match guard.as_ref() {
+        Some(sftp) => matches!(
+            tokio::time::timeout(SFTP_PROBE, sftp.canonicalize(".")).await,
+            Ok(Ok(_))
+        ),
+        None => false,
+    }
+}
+
+/// Opens one SFTP channel per connection; later calls reuse it.
 #[tauri::command]
 pub async fn sftp_connect(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     tracing::info!(session_id = %session_id, "SFTP connect");
-    let handle = {
-        let ssh_manager = state.ssh_manager.lock().await;
-        ssh_manager
-            .get_handle(&session_id)
-            .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?
-    };
+    let transport = state
+        .ssh_manager
+        .lock()
+        .await
+        .transport(&session_id)
+        .map_err(|_| format!("No SSH connection for session '{}'", session_id))?;
+    let existing = state.sftp_sessions.lock().await.get(&session_id).cloned();
+    if let Some(existing) = &existing
+        && is_usable(existing).await
+    {
+        return Ok(());
+    }
 
-    let channel = handle.channel_open_session().await.map_err(|e| {
+    let channel = transport.open_sftp_channel().await.map_err(|e| {
         tracing::error!(session_id = %session_id, error = %e, "SFTP channel open failed");
         format!("Failed to open SFTP channel: {}", e)
-    })?;
-
-    channel.request_subsystem(true, "sftp").await.map_err(|e| {
-        tracing::error!(session_id = %session_id, error = %e, "SFTP subsystem request failed");
-        format!("Failed to request SFTP subsystem: {}", e)
     })?;
 
     let stream = channel.into_stream();
@@ -47,25 +67,28 @@ pub async fn sftp_connect(state: State<'_, AppState>, session_id: String) -> Res
         tracing::error!(session_id = %session_id, error = %e, "SFTP session init failed");
         format!("SFTP init failed: {}", e)
     })?;
-    let sftp_session = Arc::new(Mutex::new(Some(sftp)));
 
     let mut sftp_sessions = state.sftp_sessions.lock().await;
-    sftp_sessions.insert(session_id, sftp_session);
-
+    let current = state.ssh_manager.lock().await.transport(&session_id);
+    if current.map(|current| current.generation()).ok() != Some(transport.generation()) {
+        return Err("The SSH connection changed while opening SFTP".into());
+    }
+    // A concurrent call may have connected first; dropping ours closes its channel.
+    let replaceable = match (sftp_sessions.get(&session_id), &existing) {
+        (Some(installed), Some(stale)) => Arc::ptr_eq(installed, stale),
+        (installed, _) => installed.is_none(),
+    };
+    if replaceable {
+        sftp_sessions.insert(session_id, Arc::new(Mutex::new(Some(sftp))));
+    }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn sftp_disconnect(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     tracing::info!(session_id = %session_id, "SFTP disconnect");
-    let mut sftp_sessions = state.sftp_sessions.lock().await;
-    if let Some(sftp_arc) = sftp_sessions.remove(&session_id) {
-        let mut guard = sftp_arc.lock().await;
-        if let Some(sftp) = guard.take()
-            && let Err(e) = sftp.close().await
-        {
-            tracing::warn!(session_id = %session_id, error = %e, "SFTP close error");
-        }
+    if let Some(sftp) = state.sftp_sessions.lock().await.remove(&session_id) {
+        close_sftp(sftp);
     }
     Ok(())
 }

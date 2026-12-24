@@ -1,46 +1,84 @@
 <script lang="ts">
-  import * as api from '$lib/api/invoke'
+  import { onDestroy, untrack } from 'svelte'
+  import { searchRemoteFiles, toolCancel, type FoundEntry } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
+  import { parentPath } from '$lib/tools/disk'
+  import { errorText } from '$lib/tools/errors'
+  import { createRequestScope } from '$lib/tools/requests'
   import { getCached, setCache } from '$lib/utils/toolCache'
+  import PanelStatus from './shared/PanelStatus.svelte'
 
-  let { sessionId }: { sessionId: string } = $props()
+  let {
+    sessionId,
+    isVisible = true,
+    onViewLog,
+    onOpenFile,
+    onRevealInFiles,
+    onOpenTerminal,
+  }: {
+    sessionId: string
+    isVisible?: boolean
+    onViewLog?: (path: string) => void
+    onOpenFile?: (sessionId: string, path: string) => void
+    onRevealInFiles?: (sessionId: string, dir: string) => void
+    onOpenTerminal?: (sessionId: string, dir: string) => void
+  } = $props()
 
-  let searchDir = $state('/')
-  let pattern = $state('')
-  let contentFilter = $state('')
-  let results = $state<string[]>([])
+  interface Cached {
+    dir: string
+    pattern: string
+    content: string
+    max: number
+    results: FoundEntry[]
+    notes: string[]
+    sampledAt: number
+  }
+
+  const cacheKey = untrack(() => `${sessionId}:search`)
+  const cached = getCached<Cached>(cacheKey, 10 * 60_000)
+
+  let searchDir = $state(cached?.dir ?? '/')
+  let pattern = $state(cached?.pattern ?? '')
+  let contentFilter = $state(cached?.content ?? '')
+  let maxResults = $state(cached?.max ?? 100)
+  let results = $state.raw<FoundEntry[]>(cached?.results ?? [])
+  let notes = $state.raw<string[]>(cached?.notes ?? [])
+  let sampledAt = $state<number | null>(cached?.sampledAt ?? null)
   let loading = $state(false)
   let error = $state('')
-  let maxResults = $state(100)
+
+  const scope = untrack(() => createRequestScope(sessionId, toolCancel))
+  onDestroy(scope.dispose)
 
   $effect(() => {
-    if (sessionId) {
-      const cached = getCached<{ dir: string; pattern: string; content: string; results: string[]; max: number }>(`${sessionId}:search`)
-      if (cached) {
-        searchDir = cached.dir
-        pattern = cached.pattern
-        contentFilter = cached.content
-        results = cached.results
-        maxResults = cached.max
-      }
-    }
+    if (!isVisible) untrack(() => scope.cancelAll())
   })
 
   async function searchFiles() {
-    if (!pattern.trim() || !sessionId) return
+    if (!pattern.trim() || !sessionId || loading || !isVisible) return
     loading = true
     error = ''
     results = []
+    notes = []
+    sampledAt = null
     try {
-      const result = await api.searchRemoteFiles(sessionId, searchDir, pattern, contentFilter, maxResults)
-      results = result.stdout.split('\n').filter((l: string) => l.trim())
-      if (results.length === 0 && result.exitCode !== 0) {
-        error = t('tools.noResults')
-      } else {
-        setCache(`${sessionId}:search`, { dir: searchDir, pattern, content: contentFilter, results, max: maxResults })
+      const result = await scope.run((requestId) =>
+        searchRemoteFiles(sessionId, requestId, searchDir, pattern, contentFilter, maxResults),
+      )
+      if (!result) {
+        notes = [t('remoteTools.searchCancelled')]
+        return
       }
+      results = result.entries
+      sampledAt = Date.now()
+      notes = [
+        result.truncated ? t('remoteTools.resultsTruncated') : '',
+        result.timedOut ? t('remoteTools.partial') : '',
+        result.denied ? t('remoteTools.someDenied') : '',
+      ]
+      setCache(cacheKey, { dir: searchDir, pattern, content: contentFilter, max: maxResults, results, notes, sampledAt })
     } catch (e) {
-      error = String(e)
+      error = errorText(e)
     } finally {
       loading = false
     }
@@ -50,14 +88,17 @@
     contentFilter = ''
     searchFiles()
   }
+
+  const directoryOf = (entry: FoundEntry) => (entry.isDir ? entry.path : parentPath(entry.path))
 </script>
 
 <div class="search-panel" role="region" aria-label="File search">
   <div class="toolbar">
     <div class="search-fields">
       <div class="field-row">
-        <label>{t('tools.directory')}</label>
+        <label for="search-directory">{t('tools.directory')}</label>
         <input
+          id="search-directory"
           type="text"
           bind:value={searchDir}
           class="input"
@@ -65,8 +106,9 @@
         />
       </div>
       <div class="field-row">
-        <label>{t('tools.namePattern')}</label>
+        <label for="search-namePattern">{t('tools.namePattern')}</label>
         <input
+          id="search-namePattern"
           type="text"
           bind:value={pattern}
           placeholder={t('tools.namePlaceholder')}
@@ -75,8 +117,9 @@
         />
       </div>
       <div class="field-row">
-        <label>{t('tools.contentPattern')}</label>
+        <label for="search-contentPattern">{t('tools.contentPattern')}</label>
         <input
+          id="search-contentPattern"
           type="text"
           bind:value={contentFilter}
           placeholder={t('tools.contentPlaceholder')}
@@ -89,11 +132,14 @@
       <button class="action-btn primary" onclick={searchFiles} disabled={loading || !pattern.trim()}>
         {loading ? '...' : t('tools.searchInFiles')}
       </button>
+      {#if loading}
+        <button type="button" class="action-btn" onclick={scope.cancelAll}>{t('common.cancel')}</button>
+      {/if}
     </div>
   </div>
 
   {#if error}
-    <div class="error">{error}</div>
+    <div class="error" role="alert">{error}</div>
   {/if}
 
   <div class="results-header">
@@ -106,16 +152,32 @@
     </select>
   </div>
 
+  <PanelStatus {sampledAt} failed={!!error} {isVisible} staleAfterMs={5 * 60_000} {notes} />
+
   <div class="results">
-    {#each results as path, i}
+    {#each results as entry, i (i)}
       <div class="result-item">
         <span class="result-num">{i + 1}</span>
-        <span class="result-path" title={path}>{path}</span>
+        <span class="result-path" title={entry.path}>{entry.path}{entry.isDir ? '/' : ''}</span>
+        <span class="result-actions">
+          {#if !entry.isDir && onViewLog}
+            <button type="button" onclick={() => onViewLog(entry.path)}>{t('remoteTools.viewInLogs')}</button>
+          {/if}
+          {#if !entry.isDir && onOpenFile}
+            <button type="button" onclick={() => onOpenFile(sessionId, entry.path)}>{t('remoteTools.openFile')}</button>
+          {/if}
+          {#if onRevealInFiles}
+            <button type="button" onclick={() => onRevealInFiles(sessionId, directoryOf(entry))}>{t('remoteTools.revealInFiles')}</button>
+          {/if}
+          {#if onOpenTerminal}
+            <button type="button" onclick={() => onOpenTerminal(sessionId, directoryOf(entry))}>{t('remoteTools.openTerminalHere')}</button>
+          {/if}
+        </span>
       </div>
     {/each}
 
     {#if results.length === 0 && !loading && !error}
-      <div class="empty">{t('tools.enterPattern')}</div>
+      <div class="empty">{sampledAt === null ? t('tools.enterPattern') : t('tools.noResults')}</div>
     {/if}
   </div>
 </div>
@@ -267,6 +329,27 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .result-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .result-actions button {
+    background: transparent;
+    border: 1px solid var(--border-primary);
+    border-radius: 3px;
+    color: var(--text-secondary);
+    font-size: 10px;
+    padding: 1px 6px;
+    cursor: pointer;
+  }
+
+  .result-actions button:focus-visible {
+    outline: 2px solid var(--accent);
   }
 
   .empty {

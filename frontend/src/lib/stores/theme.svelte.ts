@@ -130,11 +130,13 @@ let currentSettings = $state<{
   font_size: number
   terminal_scrollback: number
   terminal_copy_on_select: boolean
+  terminal_paste_warning: boolean
 }>({
   font_family: 'JetBrains Mono, monospace',
   font_size: 14,
   terminal_scrollback: 10000,
   terminal_copy_on_select: true,
+  terminal_paste_warning: true,
 })
 
 export function getTerminalSettings() {

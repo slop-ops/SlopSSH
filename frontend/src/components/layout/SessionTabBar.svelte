@@ -1,5 +1,8 @@
 <script lang="ts">
   import { t } from '$lib/utils/i18n'
+  import { listCommands } from '$lib/commands/registry'
+  import { commandUi } from '$lib/commands/ui.svelte'
+  import { bindingsFor, formatBinding } from '$lib/utils/shortcuts'
 
   export interface SessionTabItem {
     id: string
@@ -25,21 +28,14 @@
     onOpenLocalTerminal?: () => void
   } = $props()
 
-  function handleKeyDown(e: KeyboardEvent) {
-    if (e.altKey && !e.ctrlKey && !e.metaKey) {
-      const num = parseInt(e.key, 10)
-      if (!isNaN(num) && num >= 1 && num <= 9) {
-        const targetIdx = num - 1
-        if (targetIdx < sessions.length) {
-          e.preventDefault()
-          onSelectSession(sessions[targetIdx].id)
-        }
-      }
-    }
+  /** The key that selects the tab at `index`, for its tooltip. */
+  function hint(index: number, _version: number): string {
+    const id = `tab.select${index + 1}`
+    const binding = listCommands().find((command) => command.id === id)
+    const keys = binding && bindingsFor(binding)[0]
+    return keys ? ` [${formatBinding(keys)}]` : ''
   }
 </script>
-
-<svelte:window onkeydown={handleKeyDown} />
 
 <div class="session-tab-bar" role="tablist" aria-label="Session Tabs">
   <div class="tabs-scroll-container">
@@ -54,7 +50,7 @@
         aria-selected={activeSessionId === session.id}
         onclick={() => onSelectSession(session.id)}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') onSelectSession(session.id) }}
-        title={session.subtitle ? `${session.title} (${session.subtitle}) [Alt+${idx + 1}]` : `${session.title} [Alt+${idx + 1}]`}
+        title={(session.subtitle ? `${session.title} (${session.subtitle})` : session.title) + hint(idx, commandUi.bindingsVersion)}
       >
         <span
           class="status-indicator {session.isLocal ? 'local' : session.status}"

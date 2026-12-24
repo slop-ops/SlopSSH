@@ -33,44 +33,74 @@ impl KeyManager {
     pub async fn list_remote_keys(
         handle: &russh::client::Handle<super::connection::ClientHandler>,
     ) -> anyhow::Result<Vec<SshKeyInfo>> {
-        let result = crate::tools::remote_exec::RemoteExecutor::execute(
-            handle,
-            "ls -1 ~/.ssh/*.pub 2>/dev/null; echo '---'; cat ~/.ssh/authorized_keys 2>/dev/null",
-            10,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to list remote keys: {}", e))?;
-
-        let output = result.stdout_string();
-        let mut keys = Vec::new();
-
-        for line in output.lines() {
-            let line = line.trim();
-            if line.is_empty() || line == "---" || line == "ls:" {
-                continue;
-            }
-
-            if line.contains("ssh-") || line.contains("ecdsa-") {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                let key_type = parts.first().unwrap_or(&"").to_string();
-                let fingerprint = if parts.len() >= 2 {
-                    Some(Self::truncate_fingerprint(parts[1]))
-                } else {
-                    None
-                };
-                let comment = parts.get(2).map(|s| s.to_string());
-
-                keys.push(SshKeyInfo {
-                    path: "~/.ssh/authorized_keys".to_string(),
-                    name: comment.unwrap_or_else(|| "key".to_string()),
-                    key_type,
-                    fingerprint,
-                    has_public_key: true,
-                });
-            }
+        let command = crate::tools::sh_command(
+            "[ -e \"$HOME/.ssh/authorized_keys\" ] || exit 0\nhead -c 262144 \"$HOME/.ssh/authorized_keys\"",
+            &[],
+        );
+        let result = crate::tools::remote_exec::RemoteExecutor::execute(handle, &command, 10)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to list remote keys: {}", e))?;
+        if result.exit_code != 0 {
+            anyhow::bail!(
+                "Failed to read authorized_keys: {}",
+                result.stderr_string().trim()
+            );
         }
 
-        Ok(keys)
+        Ok(Self::parse_authorized_keys(&result.stdout_string()))
+    }
+
+    /// Parses `authorized_keys`, including entries with options before the key.
+    fn parse_authorized_keys(content: &str) -> Vec<SshKeyInfo> {
+        content
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| {
+                let (key_type, rest) = Self::split_key(line)?;
+                let (blob, comment) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let comment = comment.trim();
+                Some(SshKeyInfo {
+                    path: "~/.ssh/authorized_keys".to_string(),
+                    name: if comment.is_empty() { "key" } else { comment }.to_string(),
+                    key_type: key_type.to_string(),
+                    fingerprint: Some(Self::truncate_fingerprint(blob)),
+                    has_public_key: true,
+                })
+            })
+            .collect()
+    }
+
+    /// Finds the key type outside quoted options and returns it with the rest.
+    fn split_key(line: &str) -> Option<(&str, &str)> {
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut start = 0;
+        for (index, character) in line.char_indices() {
+            match character {
+                '\\' if !escaped => {
+                    escaped = true;
+                    continue;
+                }
+                '"' if !escaped => quoted = !quoted,
+                ' ' | '\t' if !quoted => {
+                    let word = &line[start..index];
+                    if Self::is_key_type(word) {
+                        return Some((word, line[index..].trim_start()));
+                    }
+                    start = index + 1;
+                }
+                _ => {}
+            }
+            escaped = false;
+        }
+        None
+    }
+
+    fn is_key_type(word: &str) -> bool {
+        ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
     }
 
     /// Generates a new SSH key pair using `ssh-keygen`.
@@ -137,29 +167,46 @@ impl KeyManager {
         })
     }
 
-    /// Deploys a public key string to the remote host's `authorized_keys`.
+    /// Appends a public key to the remote `authorized_keys` if it is absent.
+    /// Existing lines keep their order and content.
     pub async fn deploy_public_key(
         handle: &russh::client::Handle<super::connection::ClientHandler>,
         public_key: &str,
     ) -> anyhow::Result<()> {
-        let escaped = public_key.replace('\'', "'\\''");
-        let command = format!(
-            "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && sort -u ~/.ssh/authorized_keys -o ~/.ssh/authorized_keys",
-            escaped
-        );
-
+        let command = Self::deploy_command(public_key)?;
         let result = crate::tools::remote_exec::RemoteExecutor::execute(handle, &command, 15)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to deploy key: {}", e))?;
 
         if result.exit_code != 0 {
             return Err(anyhow::anyhow!(
-                "Deploy failed with exit code {}",
-                result.exit_code
+                "Deploy failed with exit code {}: {}",
+                result.exit_code,
+                result.stderr_string().trim()
             ));
         }
 
         Ok(())
+    }
+
+    fn deploy_command(public_key: &str) -> anyhow::Result<String> {
+        let key = public_key.trim();
+        let valid = !key.chars().any(char::is_control)
+            && key
+                .split_once(' ')
+                .is_some_and(|(kind, blob)| Self::is_key_type(kind) && !blob.is_empty());
+        if !valid {
+            anyhow::bail!("Not a single-line OpenSSH public key");
+        }
+        Ok(crate::tools::sh_command(
+            r#"umask 077
+file=$HOME/.ssh/authorized_keys
+mkdir -p "$HOME/.ssh" && touch "$file" || exit 1
+grep -qxF -e "$1" "$file" && exit 0
+[ -z "$(tail -c 1 "$file")" ] || echo >> "$file"
+printf '%s\n' "$1" >> "$file""#,
+            &[key],
+        ))
     }
 
     /// Reads the `.pub` file corresponding to the given private key path.
@@ -404,5 +451,43 @@ mod tests {
         if std::env::var("HOME").is_ok() {
             let _ = KeyManager::list_local_keys();
         }
+    }
+
+    #[test]
+    fn authorized_keys_with_options_and_spaced_comments_parse() {
+        let keys = KeyManager::parse_authorized_keys(
+            "# note ssh-rsa\n\nssh-ed25519 AAAAC3 ann@laptop work key\ncommand=\"echo ssh-rsa x\",no-pty ecdsa-sha2-nistp256 AAAAE2\ngarbage\n",
+        );
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].name, "ann@laptop work key");
+        assert_eq!(keys[1].key_type, "ecdsa-sha2-nistp256");
+        assert_eq!(keys[1].name, "key");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deploy_appends_once_without_touching_existing_lines() {
+        let home = std::env::temp_dir().join(format!("slopssh-keys-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let file = home.join(".ssh/authorized_keys");
+        std::fs::write(&file, "ssh-rsa ZZZ old").unwrap();
+        let command = KeyManager::deploy_command("ssh-ed25519 AAA it's $(new)\n").unwrap();
+        for _ in 0..2 {
+            let status = std::process::Command::new("sh")
+                .args(["-c", &command])
+                .env("HOME", &home)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let content = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(content, "ssh-rsa ZZZ old\nssh-ed25519 AAA it's $(new)\n");
+    }
+
+    #[test]
+    fn deploy_rejects_multiline_or_non_key_text() {
+        assert!(KeyManager::deploy_command("ssh-rsa A\nssh-rsa B").is_err());
+        assert!(KeyManager::deploy_command("rm -rf /").is_err());
     }
 }

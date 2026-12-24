@@ -84,51 +84,36 @@ impl PortForwardRule {
     }
 }
 
-/// Internal bookkeeping for an active forward and its associated task.
-struct ForwardEntry {
-    task: tokio::task::JoinHandle<()>,
-    direction: ForwardDirection,
+/// One running forward. Dropping it stops the local listener; [`Self::cancel`]
+/// also asks the server to stop listening.
+pub struct ForwardEntry {
+    /// The accept loop of a local forward.
+    listener: Option<tokio::task::JoinHandle<()>>,
+    remote: Option<RemoteForward>,
+}
+
+struct RemoteForward {
     bind_host: String,
     bind_port: u32,
-    forward_map: Option<RemoteForwardMap>,
-    ssh_handle: Option<Arc<russh::client::Handle<ClientHandler>>>,
+    forward_map: RemoteForwardMap,
+    handle: Arc<russh::client::Handle<ClientHandler>>,
 }
 
-/// Manages active local and remote port forwarding tunnels.
-pub struct PortForwardManager {
-    entries: Vec<(String, ForwardEntry)>,
-}
-
-impl PortForwardManager {
-    /// Creates an empty manager with no active forwards.
-    pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
-    /// Starts a local (`-L` style) port forward. Returns the forward ID.
-    pub fn start_local(
-        &mut self,
+impl ForwardEntry {
+    /// Starts a local (`-L` style) port forward once the listener is bound.
+    pub async fn local(
         handle: Arc<russh::client::Handle<ClientHandler>>,
-        rule: PortForwardRule,
-    ) -> Result<String, SshError> {
-        let forward_id = rule.id.clone();
+        rule: &PortForwardRule,
+    ) -> Result<Self, SshError> {
+        let bind_addr = format!("{}:{}", rule.bind_host, rule.bind_port);
+        let listener = TcpListener::bind(&bind_addr)
+            .await
+            .map_err(|e| SshError::ChannelError(format!("Cannot listen on {bind_addr}: {e}")))?;
+        tracing::info!(bind_addr, "Local port forward listening");
+
         let target_host = rule.target_host.clone();
         let target_port = rule.target_port;
-        let bind_addr = format!("{}:{}", rule.bind_host, rule.bind_port);
-
         let task = tokio::spawn(async move {
-            let listener = match TcpListener::bind(&bind_addr).await {
-                Ok(l) => l,
-                Err(e) => {
-                    tracing::warn!(bind_addr, error = %e, "Failed to bind local port forward");
-                    return;
-                }
-            };
-
-            tracing::info!(bind_addr, "Local port forward listening");
-
             while let Ok((tcp_stream, _addr)) = listener.accept().await {
                 let h = handle.clone();
                 let th = target_host.clone();
@@ -143,110 +128,139 @@ impl PortForwardManager {
             }
         });
 
-        self.entries.push((
-            forward_id.clone(),
-            ForwardEntry {
-                task,
-                direction: ForwardDirection::Local,
-                bind_host: rule.bind_host.clone(),
-                bind_port: rule.bind_port as u32,
-                forward_map: None,
-                ssh_handle: None,
-            },
-        ));
-        Ok(forward_id)
+        Ok(Self {
+            listener: Some(task),
+            remote: None,
+        })
     }
 
-    /// Starts a remote (`-R` style) port forward. Returns the forward ID.
-    pub async fn start_remote(
-        &mut self,
+    /// Asks the server to listen for a remote (`-R` style) port forward.
+    pub async fn remote(
         handle: Arc<russh::client::Handle<ClientHandler>>,
-        rule: PortForwardRule,
+        rule: &PortForwardRule,
         forward_map: RemoteForwardMap,
-    ) -> Result<String, SshError> {
-        let forward_id = rule.id.clone();
+    ) -> Result<Self, SshError> {
         let bind_host = rule.bind_host.clone();
-        let bind_port = rule.bind_port as u32;
-        let target_host = rule.target_host.clone();
-        let target_port = rule.target_port;
-
-        {
-            let mut map = forward_map.lock().await;
-            map.insert((bind_host.clone(), bind_port), (target_host, target_port));
-        }
-
-        let actual_port = handle
-            .tcpip_forward(&bind_host, bind_port)
+        let requested = u32::from(rule.bind_port);
+        let key = (bind_host.clone(), requested);
+        forward_map
+            .lock()
             .await
-            .map_err(|e| SshError::ChannelError(format!("tcpip_forward failed: {}", e)))?;
+            .insert(key.clone(), (rule.target_host.clone(), rule.target_port));
 
-        let idle_task = tokio::spawn(async {
-            let _ = tokio::signal::ctrl_c().await;
+        let allocated = match handle.tcpip_forward(&bind_host, requested).await {
+            Ok(port) => port,
+            Err(e) => {
+                forward_map.lock().await.remove(&key);
+                return Err(SshError::ChannelError(format!("tcpip_forward failed: {e}")));
+            }
+        };
+
+        Ok(Self {
+            listener: None,
+            remote: Some(RemoteForward {
+                bind_host,
+                // The reply only carries a port when the server chose it.
+                bind_port: if allocated == 0 { requested } else { allocated },
+                forward_map,
+                handle,
+            }),
+        })
+    }
+
+    /// Stops the forward and reports a server that refused to close its listener.
+    pub async fn cancel(mut self) -> Result<(), SshError> {
+        let Some(remote) = self.remote.take() else {
+            return Ok(());
+        };
+        remote
+            .forward_map
+            .lock()
+            .await
+            .remove(&(remote.bind_host.clone(), remote.bind_port));
+        remote
+            .handle
+            .cancel_tcpip_forward(&remote.bind_host, remote.bind_port)
+            .await
+            .map_err(|e| {
+                SshError::ChannelError(format!("The server did not stop the remote forward: {e}"))
+            })
+    }
+}
+
+impl Drop for ForwardEntry {
+    fn drop(&mut self) {
+        if let Some(listener) = &self.listener {
+            listener.abort();
+        }
+    }
+}
+
+/// The session generation whose transport carries a forward.
+struct Owner {
+    session_id: String,
+    generation: u64,
+}
+
+/// Tracks active local and remote port forwarding tunnels. Apart from `stop`,
+/// its methods do no network I/O.
+pub struct PortForwardManager {
+    entries: Vec<(String, Owner, ForwardEntry)>,
+}
+
+impl PortForwardManager {
+    /// Creates an empty manager with no active forwards.
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Tracks a started forward for its session.
+    pub fn insert(
+        &mut self,
+        forward_id: String,
+        session_id: String,
+        generation: u64,
+        entry: ForwardEntry,
+    ) {
+        let owner = Owner {
+            session_id,
+            generation,
+        };
+        self.entries.push((forward_id, owner, entry));
+    }
+
+    /// Removes a forward so that it can be cancelled outside any lock.
+    pub fn take(&mut self, forward_id: &str) -> Result<ForwardEntry, SshError> {
+        let position = self
+            .entries
+            .iter()
+            .position(|(id, ..)| id == forward_id)
+            .ok_or_else(|| SshError::ChannelError(format!("Forward {forward_id} not found")))?;
+        Ok(self.entries.remove(position).2)
+    }
+
+    /// Stops the forwards of a session's ended connections, up to `generation`.
+    pub fn end_session(&mut self, session_id: &str, generation: u64) {
+        self.entries.retain(|(_, owner, _)| {
+            owner.session_id != session_id || owner.generation > generation
         });
-
-        let handle_clone = handle.clone();
-        self.entries.push((
-            forward_id.clone(),
-            ForwardEntry {
-                task: idle_task,
-                direction: ForwardDirection::Remote,
-                bind_host: bind_host.clone(),
-                bind_port: actual_port,
-                forward_map: Some(forward_map),
-                ssh_handle: Some(handle_clone),
-            },
-        ));
-        Ok(forward_id)
     }
 
     /// Stops a running forward by ID, cleaning up listeners and remote registrations.
     pub async fn stop(&mut self, forward_id: &str) -> Result<(), SshError> {
-        if let Some(pos) = self.entries.iter().position(|(id, _)| id == forward_id) {
-            let (_, entry) = self.entries.remove(pos);
-            entry.task.abort();
-
-            if entry.direction == ForwardDirection::Remote {
-                if let Some(map) = &entry.forward_map {
-                    let mut map = map.lock().await;
-                    map.remove(&(entry.bind_host.clone(), entry.bind_port));
-                }
-                if let Some(handle) = &entry.ssh_handle {
-                    let _ = handle
-                        .cancel_tcpip_forward(&entry.bind_host, entry.bind_port)
-                        .await;
-                }
-            }
-
-            Ok(())
-        } else {
-            Err(SshError::ChannelError(format!(
-                "Forward {} not found",
-                forward_id
-            )))
-        }
+        self.take(forward_id)?.cancel().await
     }
 
-    /// Stops all active forwards.
-    pub async fn stop_all(&mut self) {
-        for (_, entry) in self.entries.drain(..) {
-            entry.task.abort();
-            if entry.direction == ForwardDirection::Remote {
-                if let Some(map) = &entry.forward_map {
-                    let mut map = map.lock().await;
-                    map.remove(&(entry.bind_host.clone(), entry.bind_port));
-                }
-                if let Some(handle) = &entry.ssh_handle {
-                    let _ = handle
-                        .cancel_tcpip_forward(&entry.bind_host, entry.bind_port)
-                        .await;
-                }
-            }
-        }
+    /// Drops every forward. Closing the connections releases remote listeners.
+    pub fn stop_all(&mut self) {
+        self.entries.clear();
     }
 
     /// Returns the IDs of all currently active forwards.
     pub fn list_active(&self) -> Vec<&str> {
-        self.entries.iter().map(|(id, _)| id.as_str()).collect()
+        self.entries.iter().map(|(id, ..)| id.as_str()).collect()
     }
 }
 
@@ -358,6 +372,21 @@ mod tests {
         assert_eq!(parsed.direction, ForwardDirection::Local);
     }
 
+    #[tokio::test]
+    async fn ending_a_session_generation_spares_newer_forwards_and_other_hosts() {
+        let mut mgr = PortForwardManager::new();
+        let entry = || ForwardEntry {
+            listener: None,
+            remote: None,
+        };
+        mgr.insert("old".into(), "a".into(), 1, entry());
+        mgr.insert("new".into(), "a".into(), 2, entry());
+        mgr.insert("other".into(), "b".into(), 1, entry());
+        mgr.end_session("a", 1);
+        assert_eq!(mgr.list_active(), ["new", "other"]);
+        assert!(mgr.take("old").is_err());
+    }
+
     #[test]
     fn test_port_forward_manager_new() {
         let mgr = PortForwardManager::new();
@@ -422,10 +451,10 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_port_forward_manager_stop_all_empty() {
+    #[test]
+    fn test_port_forward_manager_stop_all_empty() {
         let mut mgr = PortForwardManager::new();
-        mgr.stop_all().await;
+        mgr.stop_all();
         assert!(mgr.list_active().is_empty());
     }
 }

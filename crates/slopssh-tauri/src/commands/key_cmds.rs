@@ -1,54 +1,31 @@
+use slopssh_core::ssh::key_manager::{KeyManager, SshKeyInfo};
 use tauri::State;
 
 use crate::AppState;
 
+// `SshKeyInfo` is returned as is: its field names are what the webview reads.
 #[tauri::command]
-pub async fn list_local_keys() -> Result<Vec<serde_json::Value>, String> {
+pub async fn list_local_keys() -> Result<Vec<SshKeyInfo>, String> {
     tracing::debug!("list_local_keys");
-    let keys =
-        slopssh_core::ssh::key_manager::KeyManager::list_local_keys().map_err(|e| e.to_string())?;
-
-    Ok(keys
-        .into_iter()
-        .map(|k| {
-            serde_json::json!({
-                "path": k.path,
-                "name": k.name,
-                "keyType": k.key_type,
-                "fingerprint": k.fingerprint,
-                "hasPublicKey": k.has_public_key,
-            })
-        })
-        .collect())
+    KeyManager::list_local_keys().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn list_remote_keys(
     state: State<'_, AppState>,
     session_id: String,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<Vec<SshKeyInfo>, String> {
     tracing::debug!(session_id = %session_id, "list_remote_keys");
-    let ssh_manager = state.ssh_manager.lock().await;
-    let handle = ssh_manager
+    let handle = state
+        .ssh_manager
+        .lock()
+        .await
         .get_handle(&session_id)
         .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?;
 
-    let keys = slopssh_core::ssh::key_manager::KeyManager::list_remote_keys(&handle)
+    KeyManager::list_remote_keys(&handle)
         .await
-        .map_err(|e| e.to_string())?;
-
-    Ok(keys
-        .into_iter()
-        .map(|k| {
-            serde_json::json!({
-                "path": k.path,
-                "name": k.name,
-                "keyType": k.key_type,
-                "fingerprint": k.fingerprint,
-                "hasPublicKey": k.has_public_key,
-            })
-        })
-        .collect())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -56,23 +33,11 @@ pub async fn generate_key_pair(
     algorithm: String,
     path: String,
     passphrase: Option<String>,
-) -> Result<serde_json::Value, String> {
+) -> Result<SshKeyInfo, String> {
     tracing::debug!(algorithm = %algorithm, "generate_key_pair");
-    let key = slopssh_core::ssh::key_manager::KeyManager::generate_key_pair(
-        &algorithm,
-        &path,
-        passphrase.as_deref(),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(serde_json::json!({
-        "path": key.path,
-        "name": key.name,
-        "keyType": key.key_type,
-        "fingerprint": key.fingerprint,
-        "hasPublicKey": key.has_public_key,
-    }))
+    KeyManager::generate_key_pair(&algorithm, &path, passphrase.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -82,12 +47,14 @@ pub async fn deploy_public_key(
     public_key: String,
 ) -> Result<(), String> {
     tracing::info!(session_id = %session_id, "deploy_public_key");
-    let ssh_manager = state.ssh_manager.lock().await;
-    let handle = ssh_manager
+    let handle = state
+        .ssh_manager
+        .lock()
+        .await
         .get_handle(&session_id)
         .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?;
 
-    slopssh_core::ssh::key_manager::KeyManager::deploy_public_key(&handle, &public_key)
+    KeyManager::deploy_public_key(&handle, &public_key)
         .await
         .map_err(|e| e.to_string())
 }
@@ -95,5 +62,5 @@ pub async fn deploy_public_key(
 #[tauri::command]
 pub async fn read_public_key(path: String) -> Result<String, String> {
     tracing::debug!(path = %path, "read_public_key");
-    slopssh_core::ssh::key_manager::KeyManager::read_public_key(&path).map_err(|e| e.to_string())
+    KeyManager::read_public_key(&path).map_err(|e| e.to_string())
 }

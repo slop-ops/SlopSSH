@@ -21,14 +21,15 @@ use commands::{
     local_terminal_resize, local_terminal_write, move_session, open_in_editor, plugin_discover,
     plugin_fire_event, plugin_get_all_settings, plugin_get_setting, plugin_list, plugin_remove,
     plugin_set_enabled, plugin_set_setting, plugin_show_notification, port_forward_list,
-    port_forward_start, port_forward_stop, read_log_tail, read_public_key, remote_exec,
-    save_settings, save_tab_state, search_remote_files, sftp_chmod, sftp_connect, sftp_disconnect,
-    sftp_home, sftp_list_dir, sftp_mkdir, sftp_remove, sftp_rename, sftp_stat,
-    signal_remote_process, ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected,
-    ssh_open_shell, ssh_resize_shell, ssh_write_shell, transfer_cancel, transfer_clear_completed,
-    transfer_enqueue, transfer_inspect, transfer_list, transfer_partial_delete,
-    transfer_partial_forget, transfer_partials, transfer_retry, transfer_retry_snapshot,
-    transfer_upload_dropped, update_session, update_snippet, update_tray_tooltip,
+    port_forward_start, port_forward_stop, read_public_key, save_settings, save_tab_state,
+    search_remote_files, sftp_chmod, sftp_connect, sftp_disconnect, sftp_home, sftp_list_dir,
+    sftp_mkdir, sftp_remove, sftp_rename, sftp_stat, signal_remote_process, ssh_close_shell,
+    ssh_connect, ssh_disconnect, ssh_is_connected, ssh_open_shell, ssh_resize_shell,
+    ssh_write_shell, terminal_ack, tool_cancel, tool_capabilities, tool_log_page, tool_log_search,
+    tool_snapshot, transfer_cancel, transfer_clear_completed, transfer_enqueue, transfer_inspect,
+    transfer_list, transfer_partial_delete, transfer_partial_forget, transfer_partials,
+    transfer_retry, transfer_retry_snapshot, transfer_upload_dropped, update_session,
+    update_snippet, update_tray_tooltip, workspace_load, workspace_save,
 };
 use state::AppState;
 
@@ -91,6 +92,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(AppState::new(settings, session_store))
+        .manage(slopssh_core::tools::requests::ToolRequests::default())
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
@@ -108,6 +110,7 @@ pub fn run() {
             ssh_write_shell,
             ssh_resize_shell,
             ssh_close_shell,
+            terminal_ack,
             decide_host_key,
             sftp_connect,
             sftp_disconnect,
@@ -127,11 +130,14 @@ pub fn run() {
             create_snippet,
             update_snippet,
             delete_snippet,
-            remote_exec,
+            tool_cancel,
+            tool_capabilities,
+            tool_snapshot,
+            tool_log_page,
+            tool_log_search,
             analyze_remote_directory,
             search_remote_files,
             signal_remote_process,
-            read_log_tail,
             list_local_keys,
             list_remote_keys,
             generate_key_pair,
@@ -187,6 +193,8 @@ pub fn run() {
             archive_extract,
             sftp_chmod,
             local_chmod,
+            workspace_load,
+            workspace_save,
         ])
         .setup(move |app| {
             let app_menu = menu::create_menu(app.handle())?;

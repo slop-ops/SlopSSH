@@ -10,7 +10,6 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use russh::client::Handle;
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode};
@@ -20,7 +19,8 @@ use tokio::task::JoinHandle;
 
 use super::endpoint::{CHUNK_SIZE, ChunkReader, ChunkWriter, Endpoint, Kind, Meta, Result};
 use super::error::{ErrorKind, TransferError};
-use crate::ssh::connection::ClientHandler;
+use crate::ssh::connection::SshError;
+use crate::ssh::session_manager::Transport;
 
 /// Requests kept in flight per file.
 const WINDOW: usize = 8;
@@ -38,20 +38,18 @@ pub trait Connector: Send + Sync {
     async fn open(&self) -> Result<Box<dyn SftpStream>>;
 }
 
-pub type SshHandle = Arc<Handle<ClientHandler>>;
-
-type HandleLookup =
-    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Option<SshHandle>> + Send>> + Send + Sync>;
+type TransportLookup =
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Transport>> + Send>> + Send + Sync>;
 
 /// Opens channels on whatever connection the lookup returns at that moment.
 pub struct SshConnector {
-    lookup: HandleLookup,
+    lookup: TransportLookup,
 }
 
 impl SshConnector {
     pub fn new<F>(lookup: impl Fn() -> F + Send + Sync + 'static) -> Self
     where
-        F: Future<Output = Option<SshHandle>> + Send + 'static,
+        F: Future<Output = Option<Transport>> + Send + 'static,
     {
         Self {
             lookup: Box::new(move || Box::pin(lookup())),
@@ -62,32 +60,27 @@ impl SshConnector {
 #[async_trait]
 impl Connector for SshConnector {
     async fn open(&self) -> Result<Box<dyn SftpStream>> {
-        let handle = (self.lookup)()
+        let transport = (self.lookup)()
             .await
             .ok_or_else(|| TransferError::new(ErrorKind::Lost, "Not connected to this host"))?;
-        open_channel(&handle).await
+        open_channel(&transport).await
     }
 }
 
 /// Opens an `sftp` subsystem channel on an established SSH connection.
-pub async fn open_channel(handle: &Handle<ClientHandler>) -> Result<Box<dyn SftpStream>> {
-    let lost = |step: &str, error: russh::Error| {
-        TransferError::new(ErrorKind::Lost, format!("{step}: {error}"))
-    };
-    let open = async {
-        let channel = handle
-            .channel_open_session()
-            .await
-            .map_err(|error| lost("Cannot open an SFTP channel", error))?;
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|error| lost("Cannot start SFTP", error))?;
-        Ok::<Box<dyn SftpStream>, TransferError>(Box::new(channel.into_stream()))
-    };
-    tokio::time::timeout(Duration::from_secs(30), open)
+pub async fn open_channel(transport: &Transport) -> Result<Box<dyn SftpStream>> {
+    let channel = tokio::time::timeout(Duration::from_secs(30), transport.open_sftp_channel())
         .await
         .map_err(|_| TransferError::new(ErrorKind::Lost, "Timed out opening an SFTP channel"))?
+        .map_err(|error| {
+            // A refused channel leaves the connection usable.
+            let kind = match error {
+                SshError::ChannelLimit => ErrorKind::Other,
+                _ => ErrorKind::Lost,
+            };
+            TransferError::new(kind, error.to_string())
+        })?;
+    Ok(Box::new(channel.into_stream()))
 }
 
 /// Reports end of stream so pending requests fail at once instead of timing out.

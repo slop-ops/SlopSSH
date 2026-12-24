@@ -4,6 +4,8 @@
   import SnippetPanel from './SnippetPanel.svelte'
   import { getNextTerminalTitle } from '$lib/utils/tabs'
   import { t } from '$lib/utils/i18n'
+  import { getTerminal } from '$lib/terminal/active'
+  import { focusedTabId, selectTab } from '$lib/commands/tabs'
 
   interface Tab {
     id: string
@@ -22,6 +24,7 @@
     splitRatio = $bindable(50),
     isSessionActive = true,
     showSnippets = $bindable(false),
+    targetLabel = '',
     onSessionDisconnect,
     onSplitRatioChange,
     onCloseTab,
@@ -35,13 +38,13 @@
     splitRatio?: number
     isSessionActive?: boolean
     showSnippets?: boolean
+    targetLabel?: string
     onSessionDisconnect?: (sessionId: string) => void
     onSplitRatioChange?: (ratio: number) => void
     onCloseTab?: (tabId: string) => void
     onSelectTab?: (tabId: string) => void
   } = $props()
 
-  let snippetHandlers: Map<string, (cmd: string) => void> = $state(new Map())
   let isDragging = $state(false)
 
   // Ensure active tabs are valid
@@ -91,37 +94,33 @@
     }
   }
 
+  const paneState = {
+    get tabs() { return tabs },
+    get splitMode() { return splitMode },
+    get activeTabId() { return activeTabId },
+    set activeTabId(id) { activeTabId = id },
+    get splitActivePane() { return splitActivePane },
+    set splitActivePane(pane) { splitActivePane = pane },
+    get splitActiveTabId() { return splitActiveTabId },
+    set splitActiveTabId(id) { splitActiveTabId = id },
+  }
+
   function handleTabClick(tabId: string) {
-    if (splitMode === 'none') {
-      activeTabId = tabId
-    } else {
-      if (tabId === activeTabId) {
-        splitActivePane = 'primary'
-      } else if (tabId === splitActiveTabId) {
-        splitActivePane = 'secondary'
-      } else {
-        if (splitActivePane === 'secondary') {
-          splitActiveTabId = tabId
-        } else {
-          activeTabId = tabId
-        }
-      }
-    }
+    selectTab(paneState, tabId)
     onSelectTab?.(tabId)
   }
 
-  function registerSnippetHandler(tabId: string, handler: (cmd: string) => void) {
-    snippetHandlers.set(tabId, handler)
+  /** Focusing a terminal with the mouse or keyboard makes its pane the active one. */
+  function focusPane(tabId: string) {
+    if (splitMode === 'none') return
+    if (tabId === activeTabId) splitActivePane = 'primary'
+    else if (tabId === splitActiveTabId) splitActivePane = 'secondary'
   }
 
+  /** Snippets go to the focused pane. */
   function sendSnippet(cmd: string) {
-    const currentTabId = splitMode !== 'none' && splitActivePane === 'secondary'
-      ? splitActiveTabId
-      : activeTabId
-    const handler = snippetHandlers.get(currentTabId)
-    if (handler) {
-      handler(cmd)
-    }
+    const channelId = tabs.find((tab) => tab.id === focusedTabId(paneState))?.channelId
+    if (channelId) getTerminal(channelId)?.sendSnippet(cmd)
   }
 
   function openLocalTerminal() {
@@ -183,6 +182,7 @@
               class:local={tab.isLocal}
               role="tab"
               tabindex={0}
+              aria-selected={isTabFocused}
               onclick={() => handleTabClick(tab.id)}
               onkeydown={(e: KeyboardEvent) => { if (e.key === 'Enter') handleTabClick(tab.id) }}
             >
@@ -238,13 +238,19 @@
             aria-label={isPrimary ? 'Primary terminal pane' : 'Secondary terminal pane'}
           >
             {#if tab.isLocal}
-              <LocalTerminal channelId={tab.channelId} isActive={isPanelFocused} />
+              <LocalTerminal
+                channelId={tab.channelId}
+                isActive={isPanelFocused}
+                targetLabel={`${tab.title} — ${targetLabel}`}
+                onFocus={() => focusPane(tab.id)}
+              />
             {:else}
               <Terminal
                 sessionId={tab.sessionId}
                 channelId={tab.channelId}
                 isActive={isPanelFocused}
-                onSendSnippet={(handler) => registerSnippetHandler(tab.id, handler)}
+                targetLabel={`${tab.title} — ${targetLabel}`}
+                onFocus={() => focusPane(tab.id)}
                 onDisconnect={() => onSessionDisconnect?.(tab.sessionId)}
               />
             {/if}
@@ -280,6 +286,8 @@
 <style>
   .terminal-holder {
     display: flex;
+    flex: 1;
+    min-height: 0;
     height: 100%;
     width: 100%;
     background: var(--bg-primary);

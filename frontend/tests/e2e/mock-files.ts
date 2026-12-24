@@ -39,7 +39,11 @@ const entry = (dir: string, name: string, size = 12) => ({
 /** Returns `undefined` for commands this fixture does not handle. */
 export async function filesCommand(command: string, args: unknown): Promise<{ value: unknown } | undefined> {
   const fixture = window.__filesFixture
-  if (!fixture) return
+  if (!fixture) {
+    // Every page asks for these, whatever the test is about.
+    if (command === 'transfer_list' || command === 'transfer_partials') return { value: [] }
+    return
+  }
   const input = args as Record<string, unknown>
   switch (command) {
     case 'ssh_connect':

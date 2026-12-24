@@ -1,136 +1,168 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
-  getShortcuts,
-  getDefaultShortcuts,
-  updateShortcuts,
-  resetShortcuts,
-  serializeShortcuts,
-  deserializeShortcuts,
-  setEnabled,
+  CHORD_TIMEOUT_MS,
+  bindingsFor,
+  createChordMatcher,
+  findCollisions,
+  isRecordable,
+  normalizeBinding,
+  parseOverrides,
+  serializeOverrides,
+  strokeFromEvent,
+  takesShellKey,
+  type KeyLike,
 } from '$lib/utils/shortcuts'
-import type { ShortcutBinding } from '$lib/utils/shortcuts'
 
-describe('shortcuts', () => {
-  beforeEach(() => {
-    resetShortcuts()
+function press(key: string, code: string, mods = '', extra: Partial<KeyLike> = {}): KeyLike {
+  return {
+    key,
+    code,
+    ctrlKey: mods.includes('c'),
+    altKey: mods.includes('a'),
+    shiftKey: mods.includes('s'),
+    metaKey: mods.includes('m'),
+    ...extra,
+  }
+}
+
+describe('strokeFromEvent', () => {
+  it('names shifted letters, digits and punctuation by their key', () => {
+    expect(strokeFromEvent(press('T', 'KeyT', 'cs'))).toBe('Ctrl+Shift+T')
+    expect(strokeFromEvent(press('!', 'Digit1', 'cs'))).toBe('Ctrl+Shift+1')
+    expect(strokeFromEvent(press('+', 'Equal', 'cs'))).toBe('Ctrl+Shift+=')
+    expect(strokeFromEvent(press('+', 'BracketRight', 'c'))).toBe('Ctrl+Plus')
+    expect(strokeFromEvent(press('<', 'Comma', 'cs'))).toBe('Ctrl+Shift+,')
+    expect(strokeFromEvent(press('Tab', 'Tab', 'cs'))).toBe('Ctrl+Shift+Tab')
+    expect(strokeFromEvent(press(' ', 'Space', 'c'))).toBe('Ctrl+Space')
   })
 
-  describe('getDefaultShortcuts', () => {
-    it('returns non-empty array', () => {
-      const defaults = getDefaultShortcuts()
-      expect(defaults.length).toBeGreaterThan(0)
-    })
-
-    it('each shortcut has required fields', () => {
-      const defaults = getDefaultShortcuts()
-      for (const s of defaults) {
-        expect(s.key).toBeDefined()
-        expect(s.description).toBeDefined()
-        expect(s.action).toBeDefined()
-        expect(typeof s.key).toBe('string')
-        expect(typeof s.action).toBe('string')
-      }
-    })
-
-    it('has expected default actions', () => {
-      const defaults = getDefaultShortcuts()
-      const actions = defaults.map(s => s.action)
-      expect(actions).toContain('new-tab')
-      expect(actions).toContain('close-tab')
-      expect(actions).toContain('toggle-sidebar')
-      expect(actions).toContain('escape')
-    })
-
-    it('returns a copy', () => {
-      const a = getDefaultShortcuts()
-      const b = getDefaultShortcuts()
-      expect(a).not.toBe(b)
-      expect(a).toEqual(b)
-    })
+  it('follows the layout for Latin letters and the physical key otherwise', () => {
+    expect(strokeFromEvent(press('j', 'KeyC', 'c'))).toBe('Ctrl+J') // Dvorak
+    expect(strokeFromEvent(press('С', 'KeyC', 'cs'))).toBe('Ctrl+Shift+C') // Cyrillic es
+    expect(strokeFromEvent(press('ц', 'KeyW', 'c'))).toBe('Ctrl+W')
+    expect(strokeFromEvent(press('б', 'Comma', 'c'))).toBe('Ctrl+,')
+    expect(strokeFromEvent(press('&', 'Digit1', 'a'))).toBe('Alt+1') // AZERTY
+    expect(strokeFromEvent(press(',', 'KeyM', 'c'))).toBe('Ctrl+,') // AZERTY comma
   })
 
-  describe('getShortcuts', () => {
-    it('returns defaults after reset', () => {
-      const shortcuts = getShortcuts()
-      const defaults = getDefaultShortcuts()
-      expect(shortcuts).toEqual(defaults)
-    })
-
-    it('returns a copy', () => {
-      const a = getShortcuts()
-      const b = getShortcuts()
-      expect(a).not.toBe(b)
-    })
+  it('keeps macOS meta distinct from control', () => {
+    expect(strokeFromEvent(press('c', 'KeyC', 'm'))).toBe('Meta+C')
   })
 
-  describe('updateShortcuts', () => {
-    it('adds custom shortcuts on top of defaults', () => {
-      const custom: ShortcutBinding[] = [
-        { key: 'k', ctrl: true, description: 'Custom action', action: 'custom-action' },
-      ]
-      updateShortcuts(custom)
-      const shortcuts = getShortcuts()
-      const actions = shortcuts.map(s => s.action)
-      expect(actions).toContain('custom-action')
-      expect(actions).toContain('new-tab')
-    })
-
-    it('handles empty custom shortcuts', () => {
-      updateShortcuts([])
-      const shortcuts = getShortcuts()
-      const defaults = getDefaultShortcuts()
-      expect(shortcuts.length).toBe(defaults.length)
-    })
+  it('never acts on AltGr', () => {
+    const altGr = { getModifierState: (key: string) => key === 'AltGraph' }
+    expect(strokeFromEvent(press('@', 'KeyQ', 'ca', altGr))).toBeNull()
+    expect(strokeFromEvent(press('q', 'KeyQ', 'ca', altGr))).toBeNull()
+    // Windows without the AltGraph state: Ctrl+Alt that typed a character.
+    expect(strokeFromEvent(press('@', 'KeyQ', 'ca'))).toBeNull()
+    expect(strokeFromEvent(press('ą', 'KeyA', 'ca'))).toBeNull()
+    expect(strokeFromEvent(press('{', 'Digit7', 'ca'))).toBeNull()
+    expect(strokeFromEvent(press('AltGraph', 'AltRight', 'ca'))).toBeNull()
+    expect(strokeFromEvent(press('t', 'KeyT', 'ca'))).toBe('Ctrl+Alt+T')
+    expect(strokeFromEvent(press('-', 'Minus', 'ca'))).toBe('Ctrl+Alt+-')
   })
 
-  describe('resetShortcuts', () => {
-    it('resets to defaults after update', () => {
-      updateShortcuts([
-        { key: 'x', description: 'Extra', action: 'extra' },
-      ])
-      expect(getShortcuts().map(s => s.action)).toContain('extra')
-      resetShortcuts()
-      expect(getShortcuts().map(s => s.action)).not.toContain('extra')
-    })
+  it('never intercepts IME composition, dead keys or bare modifiers', () => {
+    expect(strokeFromEvent(press('a', 'KeyA', 'c', { isComposing: true }))).toBeNull()
+    expect(strokeFromEvent(press('Enter', 'Enter', '', { keyCode: 229 }))).toBeNull()
+    expect(strokeFromEvent(press('Process', 'KeyA', 'c'))).toBeNull()
+    expect(strokeFromEvent(press('Dead', 'Quote'))).toBeNull()
+    expect(strokeFromEvent(press('Control', 'ControlLeft', 'c'))).toBeNull()
+  })
+})
+
+describe('bindings', () => {
+  it('normalises order and resolves Mod per platform', () => {
+    expect(normalizeBinding('Shift+Mod+t', false)).toBe('Ctrl+Shift+T')
+    expect(normalizeBinding('Mod+Shift+T', true)).toBe('Shift+Meta+T')
+    expect(normalizeBinding('Mod+K Mod+T', false)).toBe('Ctrl+K Ctrl+T')
+    expect(normalizeBinding('a b c', false)).toBeNull()
+    expect(normalizeBinding('Ctrl+Shift', false)).toBeNull()
   })
 
-  describe('serializeShortcuts / deserializeShortcuts', () => {
-    it('serializes only custom shortcuts', () => {
-      const custom: ShortcutBinding[] = [
-        { key: 'p', ctrl: true, description: 'Custom', action: 'custom-1' },
-      ]
-      updateShortcuts(custom)
-      const serialized = serializeShortcuts()
-      const parsed = JSON.parse(serialized)
-      expect(parsed.length).toBe(1)
-      expect(parsed[0].action).toBe('custom-1')
-    })
+  it('refuses bindings that would swallow typing and flags shell keys', () => {
+    expect(isRecordable('A')).toBe(false)
+    expect(isRecordable('Shift+A')).toBe(false)
+    expect(isRecordable('F5')).toBe(true)
+    expect(isRecordable('Ctrl+A')).toBe(true)
+    expect(takesShellKey('Ctrl+C')).toBe(true)
+    expect(takesShellKey('Ctrl+Shift+C')).toBe(false)
+    expect(takesShellKey('Escape')).toBe(true)
+  })
+})
 
-    it('serializes empty when no custom', () => {
-      const serialized = serializeShortcuts()
-      expect(JSON.parse(serialized)).toEqual([])
-    })
+describe('persisted overrides', () => {
+  const command = { id: 'tab.close', defaultBinding: 'Mod+Shift+W' }
 
-    it('deserializes custom shortcuts', () => {
-      updateShortcuts([
-        { key: 'p', ctrl: true, description: 'Custom', action: 'custom-1' },
-      ])
-      const serialized = serializeShortcuts()
-      resetShortcuts()
-      deserializeShortcuts(serialized)
-      expect(getShortcuts().map(s => s.action)).toContain('custom-1')
-    })
+  it('round trips replacements and unbinding', () => {
+    const stored = serializeOverrides({ 'tab.close': ['Ctrl+Q'], 'tab.next': [] })
+    const loaded = parseOverrides(stored, false)
+    expect(bindingsFor(command, loaded, false)).toEqual(['Ctrl+Q'])
+    expect(bindingsFor({ id: 'tab.next', defaultBinding: 'Ctrl+Tab' }, loaded, false)).toEqual([])
+    expect(bindingsFor(command, {}, false)).toEqual(['Ctrl+Shift+W'])
+    expect(serializeOverrides({})).toBe('')
+  })
 
-    it('handles invalid JSON gracefully', () => {
-      deserializeShortcuts('not-valid-json')
-      expect(getShortcuts().length).toBe(getDefaultShortcuts().length)
+  it('migrates the unversioned array form', () => {
+    const legacy = JSON.stringify([
+      { key: 'q', ctrl: true, action: 'close-tab', description: '' },
+      { key: 'Tab', ctrl: true, shift: true, action: 'prev-tab' },
+      { key: 'Plus', ctrl: true, action: 'font-increase' },
+      { key: 'Escape', action: 'escape' },
+      { key: 'x', action: 'something-gone' },
+    ])
+    expect(parseOverrides(legacy, false)).toEqual({
+      'tab.close': ['Ctrl+Q'],
+      'tab.prev': ['Ctrl+Shift+Tab'],
+      'terminal.zoomIn': ['Ctrl+Plus'],
     })
   })
 
-  describe('setEnabled', () => {
-    it('does not throw', () => {
-      expect(() => setEnabled(false)).not.toThrow()
-      expect(() => setEnabled(true)).not.toThrow()
-    })
+  it('ignores damaged data and keeps commands it does not know yet', () => {
+    expect(parseOverrides('not json')).toEqual({})
+    expect(parseOverrides('{"bindings":5}')).toEqual({})
+    expect(parseOverrides('null')).toEqual({})
+    expect(parseOverrides('{"version":2,"bindings":{"pane.zoom":["Ctrl+Shift+M",7,""]}}', false))
+      .toEqual({ 'pane.zoom': ['Ctrl+Shift+M'] })
+  })
+})
+
+describe('collisions', () => {
+  const commands = [
+    { id: 'a', contexts: ['terminal'], defaultBinding: 'Ctrl+K' },
+    { id: 'b', contexts: ['global'], defaultBinding: 'Ctrl+K Ctrl+T' },
+    { id: 'c', contexts: ['files'], defaultBinding: 'Ctrl+K' },
+    { id: 'd', contexts: ['terminal'], defaultBinding: 'Ctrl+J', sharesBindingWith: 'e' },
+    { id: 'e', contexts: ['global'], defaultBinding: 'Ctrl+J' },
+  ]
+
+  it('finds equal and prefix bindings in overlapping contexts only', () => {
+    expect(findCollisions(commands[0], 'Ctrl+K', commands, {}, false).map((c) => c.id)).toEqual(['b'])
+    expect(findCollisions(commands[1], 'Ctrl+K Ctrl+T', commands, {}, false).map((c) => c.id)).toEqual(['a', 'c'])
+    expect(findCollisions(commands[3], 'Ctrl+J', commands, {}, false)).toEqual([])
+  })
+})
+
+describe('chords', () => {
+  afterEach(() => vi.useRealTimers())
+  const entries = [
+    { binding: 'Ctrl+K Ctrl+T', value: 'chord' },
+    { binding: 'Ctrl+J', value: 'single' },
+  ]
+
+  it('completes, cancels on a wrong second key and times out', () => {
+    vi.useFakeTimers()
+    const hints: (string | null)[] = []
+    const matcher = createChordMatcher<string>((prefix) => hints.push(prefix))
+    expect(matcher.feed('Ctrl+K', entries)).toEqual({ type: 'pending' })
+    expect(matcher.feed('Ctrl+T', entries)).toEqual({ type: 'match', value: 'chord' })
+    matcher.feed('Ctrl+K', entries)
+    expect(matcher.feed('Ctrl+J', entries)).toEqual({ type: 'cancelled' })
+    expect(matcher.feed('Ctrl+J', entries)).toEqual({ type: 'match', value: 'single' })
+    matcher.feed('Ctrl+K', entries)
+    vi.advanceTimersByTime(CHORD_TIMEOUT_MS)
+    expect(matcher.pending).toBeNull()
+    expect(matcher.feed('Ctrl+T', entries)).toEqual({ type: 'none' })
+    expect(hints).toEqual(['Ctrl+K', null, 'Ctrl+K', null, 'Ctrl+K', null])
   })
 })

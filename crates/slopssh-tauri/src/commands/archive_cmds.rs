@@ -2,14 +2,14 @@
 
 use tauri::State;
 
-use slopssh_core::file_transfer::sftp::SshHandle;
 use slopssh_core::filesystem::archive;
+use slopssh_core::ssh::session_manager::Transport;
 
-use super::transfer_cmds::{open_remote, owner, remote_path, ssh_handle};
+use super::transfer_cmds::{open_remote, owner, remote_path, transport};
 use crate::AppState;
 
-async fn handle(app: &tauri::AppHandle, session_id: &str) -> Result<SshHandle, String> {
-    ssh_handle(app, session_id)
+async fn session(app: &tauri::AppHandle, session_id: &str) -> Result<Transport, String> {
+    transport(app, session_id)
         .await
         .ok_or_else(|| "Not connected".to_string())
 }
@@ -25,10 +25,10 @@ pub async fn archive_create(
 ) -> Result<String, String> {
     tracing::debug!(session_id = %session_id, "archive_create");
     let archive_path = remote_path(&archive_path)?;
-    let handle = handle(&app, &session_id).await?;
+    let transport = session(&app, &session_id).await?;
     let remote = open_remote(&app, &state, &session_id).await?;
     archive::create(
-        &handle,
+        transport.handle(),
         &remote,
         &state.transfer_engine.journal(),
         &owner(&state, &session_id).await,
@@ -49,9 +49,9 @@ pub async fn archive_extract(
 ) -> Result<String, String> {
     tracing::debug!(session_id = %session_id, "archive_extract");
     let archive_path = remote_path(&archive_path)?;
-    let handle = handle(&app, &session_id).await?;
+    let transport = session(&app, &session_id).await?;
     let remote = open_remote(&app, &state, &session_id).await?;
-    archive::extract(&handle, &remote, &archive_path)
+    archive::extract(transport.handle(), &remote, &archive_path)
         .await
         .map_err(|error| error.message)
 }

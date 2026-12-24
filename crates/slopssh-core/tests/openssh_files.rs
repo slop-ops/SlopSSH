@@ -20,10 +20,8 @@ use slopssh_core::file_transfer::sftp::{Connector, Remote, SftpStream, open_chan
 use slopssh_core::filesystem::archive;
 use slopssh_core::session::{AuthType, info::SessionInfo};
 use slopssh_core::ssh::auth::AuthMethod;
-use slopssh_core::ssh::connection::{
-    ClientHandler, ConnectionOptions, HostKeyDecision, HostKeyPrompt,
-};
-use slopssh_core::ssh::session_manager::SessionManager;
+use slopssh_core::ssh::connection::{ConnectionOptions, HostKeyDecision, HostKeyPrompt};
+use slopssh_core::ssh::session_manager::{SessionManager, Transport};
 
 use ConflictResolution::{Overwrite, Prompt, Rename};
 
@@ -31,7 +29,7 @@ fn variable(name: &str) -> String {
     std::env::var(name).expect("run through scripts/run-sftp-files-fixture.py")
 }
 
-struct Ssh(Arc<russh::client::Handle<ClientHandler>>);
+struct Ssh(Transport);
 
 #[async_trait::async_trait]
 impl Connector for Ssh {
@@ -67,8 +65,8 @@ async fn connect(manager: &mut SessionManager) -> (String, Arc<Ssh>) {
         .await
         .unwrap()
         .session_id;
-    let handle = manager.get_handle(&id).unwrap();
-    (id, Arc::new(Ssh(handle)))
+    let transport = manager.transport(&id).unwrap();
+    (id, Arc::new(Ssh(transport)))
 }
 
 struct Fixture {
@@ -317,7 +315,7 @@ async fn files_survive_real_openssh_failures() {
     let requested = fixture.remote("pack me.tar.gz");
     std::fs::write(&requested, "an existing archive").unwrap();
     let created = archive::create(
-        &ssh.0,
+        ssh.0.handle(),
         &remote,
         &journal,
         &Owner::default(),
@@ -328,7 +326,9 @@ async fn files_survive_real_openssh_failures() {
     .unwrap();
     assert_eq!(created, fixture.remote("pack me (1).tar.gz"));
     assert_eq!(std::fs::read(&requested).unwrap(), b"an existing archive");
-    let extracted = archive::extract(&ssh.0, &remote, &created).await.unwrap();
+    let extracted = archive::extract(ssh.0.handle(), &remote, &created)
+        .await
+        .unwrap();
     assert_eq!(extracted, fixture.remote("pack me (1)"));
     assert_eq!(
         names(&PathBuf::from(&extracted).join("pack me")),

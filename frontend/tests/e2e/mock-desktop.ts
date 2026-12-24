@@ -3,7 +3,24 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { filesCommand } from './mock-files'
 
 mockWindows('main')
-let settings: Record<string, unknown> = { language: 'en', theme: 'dark', font_size: 14 }
+// Settings outlive a reload, as the file on disk would.
+let settings: Record<string, unknown> = JSON.parse(
+  sessionStorage.getItem('mock-settings') ?? '{"language":"en","theme":"dark","font_size":14}',
+)
+const shellWorks = new URLSearchParams(location.search).get('shell') === 'ok'
+
+// What the tests can see and drive.
+const shell = {
+  opened: [] as string[],
+  closed: [] as string[],
+  writes: [] as { channelId: string; text: string }[],
+  acked: 0,
+  output: (channelId: string, text: string) =>
+    emit(`terminal-output-${channelId}`, btoa(String.fromCharCode(...new TextEncoder().encode(text)))),
+  exit: (channelId: string, status: number) =>
+    emit(`terminal-exit-${channelId}`, { reason: 'exited', status, signal: null, message: null }),
+}
+Object.assign(window, { mockShell: shell })
 let resolveTrust: ((decision: string) => void) | undefined
 mockIPC(async (command, args) => {
   const files = await filesCommand(command, args)
@@ -41,6 +58,7 @@ mockIPC(async (command, args) => {
       return structuredClone(settings)
     case 'save_settings':
       settings = structuredClone((args as { settings: Record<string, unknown> }).settings)
+      sessionStorage.setItem('mock-settings', JSON.stringify(settings))
       return
     case 'local_shell_choices':
       return ['system', 'custom']
@@ -52,10 +70,26 @@ mockIPC(async (command, args) => {
     case 'plugin_list':
     case 'detect_editors':
       return []
-    case 'local_terminal_open':
-      if (!(args as { useSystemShell?: boolean }).useSystemShell) throw 'The configured shell is unavailable'
+    case 'local_terminal_open': {
+      const { channelId, useSystemShell } = args as { channelId: string; useSystemShell?: boolean }
+      if (!useSystemShell && !shellWorks) throw 'The configured shell is unavailable'
+      shell.opened.push(channelId)
+      return
+    }
+    case 'local_terminal_write': {
+      const { channelId, data } = args as { channelId: string; data: string }
+      const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
+      shell.writes.push({ channelId, text: new TextDecoder().decode(bytes) })
+      return
+    }
+    case 'list_snippets':
+      return [{ id: 'two-lines', name: 'Two lines', command: 'echo a\necho b', description: null }]
+    case 'terminal_ack':
+      shell.acked += (args as { bytes: number }).bytes
       return
     case 'local_terminal_close':
+      shell.closed.push((args as { channelId: string }).channelId)
+      return
     case 'local_terminal_resize':
     case 'save_tab_state':
       return

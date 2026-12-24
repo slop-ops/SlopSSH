@@ -1,114 +1,147 @@
+use std::sync::Arc;
+
 use tauri::State;
+
+use slopssh_core::tools::capabilities::{self, Capabilities};
+use slopssh_core::tools::files::{self, DirectoryScan, SearchResults};
+use slopssh_core::tools::logs::{self, LogMatches, LogPage, PageMode};
+use slopssh_core::tools::requests::ToolRequests;
+use slopssh_core::tools::snapshot::{self, Snapshot, SnapshotKind};
+use slopssh_core::tools::{ToolError, ToolHandle};
 
 use crate::AppState;
 
-#[tauri::command]
-pub async fn remote_exec(
-    state: State<'_, AppState>,
-    session_id: String,
-    command: String,
-    timeout_secs: Option<u64>,
-) -> Result<serde_json::Value, String> {
-    tracing::debug!(session_id = %session_id, "remote_exec");
-    let handle = {
-        let ssh_manager = state.ssh_manager.lock().await;
-        ssh_manager
-            .get_handle(&session_id)
-            .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?
-    };
+type Handle = Arc<ToolHandle>;
 
-    let result = slopssh_core::tools::remote_exec::RemoteExecutor::execute(
-        &handle,
-        &command,
-        timeout_secs.unwrap_or(30),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(serde_json::json!({
-        "stdout": result.stdout_string(),
-        "exitCode": result.exit_code,
-    }))
+/// Error returned to tool panels.
+#[derive(serde::Serialize)]
+pub struct ToolFailure {
+    code: &'static str,
+    message: String,
 }
 
-#[tauri::command]
-pub async fn read_log_tail(
-    state: State<'_, AppState>,
-    session_id: String,
-    path: String,
-    lines: u32,
-) -> Result<serde_json::Value, String> {
-    if path.is_empty() || path.contains('\0') || !(1..=10_000).contains(&lines) {
-        return Err("Invalid log path or line count".into());
+impl From<ToolError> for ToolFailure {
+    fn from(error: ToolError) -> Self {
+        Self {
+            code: error.code(),
+            message: error.to_string(),
+        }
     }
-    // Read through stdin so even a path consisting of "-" is a literal filename.
-    let path = slopssh_core::utils::shell_escape(&path);
-    remote_exec(
-        state,
-        session_id,
-        format!("tail -n {lines} 2>&1 < {path}"),
-        Some(10),
-    )
-    .await
+}
+
+/// Clones the handle so no registry lock is held during network I/O.
+async fn handle(state: &AppState, session_id: &str) -> Result<Handle, ToolFailure> {
+    state
+        .ssh_manager
+        .lock()
+        .await
+        .get_handle(session_id)
+        .ok_or_else(|| ToolFailure {
+            code: "disconnected",
+            message: "Not connected".into(),
+        })
 }
 
 #[tauri::command]
+pub async fn tool_cancel(
+    requests: State<'_, ToolRequests>,
+    request_id: String,
+) -> Result<(), String> {
+    requests.cancel(&request_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tool_capabilities(
+    state: State<'_, AppState>,
+    requests: State<'_, ToolRequests>,
+    session_id: String,
+    request_id: String,
+) -> Result<Capabilities, ToolFailure> {
+    let mut request = requests.begin(&request_id);
+    let handle = handle(&state, &session_id).await?;
+    Ok(capabilities::detect(&handle, request.cancelled()).await?)
+}
+
+#[tauri::command]
+pub async fn tool_snapshot(
+    state: State<'_, AppState>,
+    requests: State<'_, ToolRequests>,
+    session_id: String,
+    request_id: String,
+    kind: SnapshotKind,
+) -> Result<Snapshot, ToolFailure> {
+    let mut request = requests.begin(&request_id);
+    let handle = handle(&state, &session_id).await?;
+    Ok(snapshot::take(&handle, kind, request.cancelled()).await?)
+}
+
+#[tauri::command]
+pub async fn tool_log_page(
+    state: State<'_, AppState>,
+    requests: State<'_, ToolRequests>,
+    session_id: String,
+    request_id: String,
+    path: String,
+    mode: PageMode,
+    offset: u64,
+) -> Result<LogPage, ToolFailure> {
+    let mut request = requests.begin(&request_id);
+    let handle = handle(&state, &session_id).await?;
+    Ok(logs::read_page(&handle, &path, mode, offset, request.cancelled()).await?)
+}
+
+#[tauri::command]
+pub async fn tool_log_search(
+    state: State<'_, AppState>,
+    requests: State<'_, ToolRequests>,
+    session_id: String,
+    request_id: String,
+    path: String,
+    query: String,
+    from: u64,
+) -> Result<LogMatches, ToolFailure> {
+    let mut request = requests.begin(&request_id);
+    let handle = handle(&state, &session_id).await?;
+    Ok(logs::search(&handle, &path, &query, from, request.cancelled()).await?)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn search_remote_files(
     state: State<'_, AppState>,
+    requests: State<'_, ToolRequests>,
     session_id: String,
+    request_id: String,
     directory: String,
     pattern: String,
     content: String,
     limit: u32,
-) -> Result<serde_json::Value, String> {
-    if directory.is_empty()
-        || pattern.is_empty()
-        || !(1..=10_000).contains(&limit)
-        || [&directory, &pattern, &content]
-            .iter()
-            .any(|value| value.contains('\0'))
-    {
-        return Err("Invalid remote search input".into());
-    }
-    let directory = if directory.starts_with('/') {
-        directory
-    } else {
-        format!("./{directory}")
-    };
-    let directory = slopssh_core::utils::shell_escape(&directory);
-    let pattern = slopssh_core::utils::shell_escape(&pattern);
-    let content_filter = if content.trim().is_empty() {
-        String::new()
-    } else {
-        let content = slopssh_core::utils::shell_escape(&content);
-        format!(r" -type f -exec grep -l -- {content} {{}} \;")
-    };
-    remote_exec(
-        state,
-        session_id,
-        format!("find {directory} -name {pattern}{content_filter} 2>/dev/null | head -n {limit}"),
-        Some(60),
+) -> Result<SearchResults, ToolFailure> {
+    let mut request = requests.begin(&request_id);
+    let handle = handle(&state, &session_id).await?;
+    Ok(files::search_files(
+        &handle,
+        &directory,
+        &pattern,
+        &content,
+        limit,
+        request.cancelled(),
     )
-    .await
+    .await?)
 }
 
 #[tauri::command]
 pub async fn analyze_remote_directory(
     state: State<'_, AppState>,
+    requests: State<'_, ToolRequests>,
     session_id: String,
+    request_id: String,
     path: String,
-) -> Result<serde_json::Value, String> {
-    if path.is_empty() || path.contains('\0') {
-        return Err("Invalid remote directory".into());
-    }
-    let path = slopssh_core::utils::shell_escape(&path);
-    remote_exec(
-        state,
-        session_id,
-        format!("du -h --max-depth=1 -- {path} 2>/dev/null | sort -rh | head -n 50"),
-        Some(5),
-    )
-    .await
+) -> Result<DirectoryScan, ToolFailure> {
+    let mut request = requests.begin(&request_id);
+    let handle = handle(&state, &session_id).await?;
+    Ok(files::scan_directory(&handle, &path, request.cancelled()).await?)
 }
 
 #[tauri::command]
@@ -117,19 +150,8 @@ pub async fn signal_remote_process(
     session_id: String,
     pid: u32,
     signal: u8,
-) -> Result<(), String> {
-    if pid == 0 || pid > i32::MAX as u32 || !matches!(signal, 1 | 2 | 9 | 15) {
-        return Err("Invalid process ID or signal".into());
-    }
-    let result = remote_exec(
-        state,
-        session_id,
-        format!("kill -{signal} {pid} 2>&1"),
-        Some(5),
-    )
-    .await?;
-    if result["exitCode"].as_i64() != Some(0) {
-        return Err("The remote system refused to signal the process".into());
-    }
-    Ok(())
+    start_time: Option<String>,
+) -> Result<(), ToolFailure> {
+    let handle = handle(&state, &session_id).await?;
+    Ok(snapshot::signal_process(&handle, pid, signal, start_time.as_deref()).await?)
 }

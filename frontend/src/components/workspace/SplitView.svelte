@@ -15,6 +15,7 @@
 </script>
 
 <script lang="ts">
+  import { storageNotices } from '$lib/stores/storage-notices.svelte'
   import type { Snippet } from 'svelte'
   import type { LeafState } from '$lib/workspace/store.svelte'
   import Icon from '../common/Icon.svelte'
@@ -59,6 +60,10 @@
   let size = $state.raw<Size | null>(null)
   let root: HTMLDivElement
   let dragging = $state<string | null>(null)
+
+  $effect(() => {
+    void storageNotices.refresh()
+  })
 
   $effect(() => {
     if (width > 0 && height > 0) {
@@ -292,18 +297,34 @@
     ></div>
   {/each}
 
-  {#if store.notice || store.saveFailed}
-    <div class="notice" role="status">
-      {#if store.notice}
-        <span>
-          {t(`workspace.notice.${store.notice.kind}`)}
-          {#if store.notice.backupPath}
-            {t('workspace.notice.backup', { path: store.notice.backupPath })}
+  {#if store.notice || store.saveFailed || storageNotices.list.length > 0}
+    <div class="notices">
+      {#each storageNotices.list as notice (JSON.stringify(notice))}
+        <div class="notice" role="status">
+          <span>
+            {t(`workspace.storage.${notice.kind}`, {
+              file: notice.file,
+              backup: notice.backup ?? '',
+              damaged: notice.damaged ?? '',
+            })}
+          </span>
+          <button type="button" class="btn" onclick={() => storageNotices.dismiss(notice)}>{t('workspace.notice.dismiss')}</button>
+        </div>
+      {/each}
+      {#if store.notice || store.saveFailed}
+        <div class="notice" role="status">
+          {#if store.notice}
+            <span>
+              {t(`workspace.notice.${store.notice.kind}`)}
+              {#if store.notice.backupPath}
+                {t('workspace.notice.backup', { path: store.notice.backupPath })}
+              {/if}
+            </span>
+            <button type="button" class="btn" onclick={() => store.dismissNotice()}>{t('workspace.notice.dismiss')}</button>
+          {:else}
+            <span>{t('workspace.notice.saveFailed')}</span>
           {/if}
-        </span>
-        <button type="button" class="btn" onclick={() => store.dismissNotice()}>{t('workspace.notice.dismiss')}</button>
-      {:else}
-        <span>{t('workspace.notice.saveFailed')}</span>
+        </div>
       {/if}
     </div>
   {/if}
@@ -457,12 +478,20 @@
     flex: none;
   }
 
-  .notice {
+  .notices {
     position: absolute;
     right: 8px;
     bottom: 8px;
     max-width: min(480px, calc(100% - 16px));
+    max-height: calc(100% - 16px);
+    overflow-y: auto;
     z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .notice {
     display: flex;
     gap: 8px;
     align-items: center;

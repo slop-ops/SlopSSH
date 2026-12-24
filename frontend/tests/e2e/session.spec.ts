@@ -110,3 +110,12 @@ test('asks for a proxy password that is not saved', async ({ page }) => {
   await expect(dialog).toBeHidden()
   expect(await calls(page, 'answer_auth_challenge')).toEqual([{ id: 'proxy', answers: ['secret'], save: true }])
 })
+
+test('says which backup replaced a damaged file, until dismissed', async ({ page }) => {
+  await page.goto('/?damaged')
+  const notice = page.getByRole('status').filter({ hasText: 'sessions.json was damaged' })
+  await expect(notice).toContainText('/cfg/sessions.json.bak.1')
+  await expect(notice).toContainText('/cfg/sessions.json.damaged-1')
+  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(notice).toHaveCount(0)
+})

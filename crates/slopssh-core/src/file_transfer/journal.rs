@@ -82,12 +82,11 @@ impl Journal {
         let failed = |error| TransferError::io("Cannot write the transfer journal", error);
         let data = serde_json::to_vec_pretty(entries)
             .map_err(|error| TransferError::other(error.to_string()))?;
-        if let Some(dir) = self.file.parent() {
-            tokio::fs::create_dir_all(dir).await.map_err(failed)?;
-        }
-        let next = self.file.with_extension("tmp");
-        tokio::fs::write(&next, data).await.map_err(failed)?;
-        tokio::fs::rename(&next, &self.file).await.map_err(failed)
+        let file = self.file.clone();
+        tokio::task::spawn_blocking(move || crate::storage::write_atomic(&file, &data))
+            .await
+            .map_err(|error| TransferError::other(error.to_string()))?
+            .map_err(failed)
     }
 
     /// Records a staged file that is about to be created.

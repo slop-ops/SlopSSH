@@ -366,6 +366,11 @@
   },
   "workspace": {
     "localShell": "Local shell",
+    "storage": {
+      "recovered": "{file} was damaged. The backup {backup} was loaded, so the latest changes may be missing. The damaged file is kept as {damaged}.",
+      "lost": "{file} was damaged and no backup could be read, so nothing was loaded from it. The damaged file is kept as {damaged}.",
+      "unreadable": "{file} could not be read. Nothing will be written to it until SlopSSH is restarted."
+    },
     "paneLabel": "{host}, {state}",
     "zoomPane": "Zoom pane: {host}",
     "unzoomPane": "Restore panes: {host}",

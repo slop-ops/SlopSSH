@@ -1,6 +1,10 @@
 //! Reusable command snippets with JSON persistence.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
+
+use crate::storage;
 
 /// A saved command snippet that can be executed on remote sessions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,22 +25,26 @@ pub struct SnippetManager;
 impl SnippetManager {
     /// Loads snippets from the configured `snippets.json` file.
     ///
-    /// Returns an empty list when the file does not exist.
+    /// Returns an empty list when the file does not exist. A damaged file is
+    /// recovered from its backups; see [`storage::notices`].
     pub fn load() -> anyhow::Result<Vec<Snippet>> {
-        let path = crate::config::paths::snippets_file()?;
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let content = std::fs::read_to_string(&path)?;
-        let snippets: Vec<Snippet> = serde_json::from_str(&content)?;
-        Ok(snippets)
+        Ok(Self::load_from(&crate::config::paths::snippets_file()?))
+    }
+
+    fn load_from(path: &Path) -> Vec<Snippet> {
+        storage::load(path, |bytes| serde_json::from_slice(bytes).ok()).unwrap_or_default()
     }
 
     /// Persists a snippet collection to the configured `snippets.json` file.
     pub fn save(snippets: &[Snippet]) -> anyhow::Result<()> {
-        let path = crate::config::paths::snippets_file()?;
-        let content = serde_json::to_string_pretty(snippets)?;
-        std::fs::write(&path, content)?;
+        Self::save_to(&crate::config::paths::snippets_file()?, snippets)
+    }
+
+    fn save_to(path: &Path, snippets: &[Snippet]) -> anyhow::Result<()> {
+        let content = serde_json::to_vec_pretty(snippets)?;
+        storage::save(path, &content, |bytes| {
+            serde_json::from_slice::<Vec<Snippet>>(bytes).is_ok()
+        })?;
         Ok(())
     }
 }
@@ -95,5 +103,26 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].name, "First");
         assert_eq!(parsed[1].command, "echo second");
+    }
+
+    #[test]
+    fn damaged_snippets_are_recovered_before_the_next_save() {
+        let dir = std::env::temp_dir().join(format!("slopssh-snippets-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("snippets.json");
+        let snippet = |id: &str| Snippet {
+            id: id.into(),
+            name: id.into(),
+            command: "true".into(),
+            description: None,
+        };
+        SnippetManager::save_to(&path, &[snippet("a")]).unwrap();
+        SnippetManager::save_to(&path, &[snippet("a"), snippet("b")]).unwrap();
+        std::fs::write(&path, "[{\"id\"").unwrap();
+
+        let loaded = SnippetManager::load_from(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "a");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

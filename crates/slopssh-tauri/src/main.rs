@@ -27,11 +27,11 @@ use commands::{
     sftp_connect, sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir, sftp_remove, sftp_rename,
     sftp_stat, signal_remote_process, ssh_cancel_connect, ssh_close_shell, ssh_connect,
     ssh_disconnect, ssh_is_connected, ssh_open_shell, ssh_resize_shell, ssh_write_shell,
-    terminal_ack, tool_cancel, tool_capabilities, tool_log_page, tool_log_search, tool_snapshot,
-    transfer_cancel, transfer_clear_completed, transfer_enqueue, transfer_inspect, transfer_list,
-    transfer_partial_delete, transfer_partial_forget, transfer_partials, transfer_retry,
-    transfer_retry_snapshot, transfer_upload_dropped, update_session, update_snippet,
-    update_tray_tooltip, workspace_load, workspace_save, x11_available,
+    storage_notices, terminal_ack, tool_cancel, tool_capabilities, tool_log_page, tool_log_search,
+    tool_snapshot, transfer_cancel, transfer_clear_completed, transfer_enqueue, transfer_inspect,
+    transfer_list, transfer_partial_delete, transfer_partial_forget, transfer_partials,
+    transfer_retry, transfer_retry_snapshot, transfer_upload_dropped, update_session,
+    update_snippet, update_tray_tooltip, workspace_load, workspace_save, x11_available,
 };
 use state::AppState;
 
@@ -74,8 +74,10 @@ fn save_window_bounds_on_close(window: &tauri::WebviewWindow) {
         height: size.map(|s| s.height as f64).unwrap_or(800.0),
     };
 
-    if let Ok(content) = serde_json::to_string_pretty(&bounds) {
-        let _ = std::fs::write(&path, content);
+    if let Ok(content) = serde_json::to_string_pretty(&bounds)
+        && let Err(error) = slopssh_core::storage::write_atomic(&path, content.as_bytes())
+    {
+        tracing::warn!(%error, "Could not save the window bounds");
     }
 }
 
@@ -107,6 +109,9 @@ pub fn run() {
         SessionStore::from(root)
     });
 
+    // Loaded now so that a damaged file is reported when the window first asks.
+    let _ = slopssh_core::snippets::SnippetManager::load();
+
     let saved_bounds = load_window_bounds();
 
     tauri::Builder::default()
@@ -124,6 +129,7 @@ pub fn run() {
             create_folder,
             move_session,
             get_app_version,
+            storage_notices,
             ssh_connect,
             ssh_disconnect,
             ssh_is_connected,

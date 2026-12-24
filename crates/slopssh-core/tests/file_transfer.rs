@@ -60,7 +60,8 @@ async fn round_trips_empty_small_large_and_unicode_files() {
     for (name, length) in [
         ("empty", 0),
         ("small", 17),
-        ("exact-chunk", 32 * 1024),
+        ("exact-plain-request", 32 * 1024),
+        ("exact-chunk", 64 * 1024),
         ("large.bin", 24 * 1024 * 1024),
         ("Ünïcode – 文件 🚀.txt", 100_000),
         ("-rf $(touch x) 'quoted'", 12),
@@ -84,7 +85,7 @@ async fn round_trips_empty_small_large_and_unicode_files() {
         );
         assert_eq!(sha(&harness.local.read(name)), sha(&data), "down {name}");
     }
-    assert_eq!(harness.remote.names().len(), 6);
+    assert_eq!(harness.remote.names().len(), 7);
     assert_eq!(harness.local.names(), harness.remote.names());
     assert_eq!(harness.abandoned().await, 0);
 }
@@ -98,6 +99,36 @@ async fn downloads_completely_when_the_server_returns_short_reads() {
     harness.download("t", "file", Prompt).await;
     assert_eq!(harness.finished("t").await.status, Committed);
     assert_eq!(sha(&harness.local.read("file")), sha(&data));
+}
+
+#[tokio::test]
+async fn requests_are_as_long_as_the_server_allows() {
+    const KIB: u64 = 1024;
+    for (limit, length) in [
+        (None, 32 * KIB),
+        (Some(16 * KIB), 16 * KIB),
+        (Some(1024 * KIB), 64 * KIB),
+    ] {
+        let harness = Harness::new();
+        let data = content(1_000_000, 4);
+        harness.local.write("file", &data);
+        harness.server.set(|faults| faults.request_limit = limit);
+        harness.upload("up", "file", Prompt).await;
+        assert_eq!(harness.finished("up").await.status, Committed);
+        std::fs::remove_file(harness.local.path("file")).unwrap();
+        harness.download("down", "file", Prompt).await;
+        assert_eq!(harness.finished("down").await.status, Committed);
+        assert_eq!(sha(&harness.local.read("file")), sha(&data), "{limit:?}");
+        for request in ["Write", "Read"] {
+            let count = harness.server.logged(&format!("{request} "));
+            // Reads end with one that only reports the end of the file.
+            let needed = data.len().div_ceil(length as usize);
+            assert!(
+                count >= needed && count <= needed + 2,
+                "{limit:?}: {count} {request} requests"
+            );
+        }
+    }
 }
 
 #[tokio::test]

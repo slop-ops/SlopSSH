@@ -7,11 +7,12 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::client::rawsession::PendingWrite;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, SftpHandle, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
@@ -22,11 +23,18 @@ use super::error::{ErrorKind, TransferError};
 use crate::ssh::connection::SshError;
 use crate::ssh::session_manager::Transport;
 
-/// Requests kept in flight per file.
-const WINDOW: usize = 8;
+/// Bytes of one file on the wire at first, and the least later on.
+const MIN_IN_FLIGHT: usize = 256 * 1024;
+/// What OpenSSH's `sftp` keeps in flight.
+const MAX_IN_FLIGHT: usize = 2 * 1024 * 1024;
+/// Waiting beyond the quickest reply that means a queue is building up.
+const QUEUE_DELAY: Duration = Duration::from_millis(50);
+/// A request size every server accepts.
+const PLAIN_REQUEST: usize = 32 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
 const FSYNC: &str = "fsync@openssh.com";
+const LIMITS: &str = "limits@openssh.com";
 
 pub trait SftpStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> SftpStream for T {}
@@ -169,12 +177,55 @@ fn meta(attrs: &FileAttributes) -> Meta {
     }
 }
 
+/// The request size for a limit the server advertised; zero means none.
+fn request_length(advertised: u64) -> usize {
+    match usize::try_from(advertised) {
+        Ok(0) => PLAIN_REQUEST,
+        // A tiny limit must not turn one file into millions of requests.
+        Ok(length) => length.clamp(4 * 1024, CHUNK_SIZE),
+        Err(_) => CHUNK_SIZE,
+    }
+}
+
+/// How much of one file may be on the wire. More is faster, but keystrokes and
+/// a cancel wait behind it, so it only grows while replies stay prompt.
+struct Pace {
+    window: usize,
+    quickest: Duration,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            window: MIN_IN_FLIGHT,
+            quickest: Duration::MAX,
+        }
+    }
+
+    /// Whether a request of `next` bytes may join `in_flight` others.
+    fn admits(&self, in_flight: usize, next: usize) -> bool {
+        in_flight + next <= self.window
+    }
+
+    /// Records how long the reply to a request of `bytes` took.
+    fn observe(&mut self, took: Duration, bytes: usize) {
+        self.quickest = self.quickest.min(took);
+        self.window = if took > self.quickest.saturating_add(QUEUE_DELAY) {
+            (self.window - self.window / 4).max(MIN_IN_FLIGHT)
+        } else {
+            (self.window + bytes).min(MAX_IN_FLIGHT)
+        };
+    }
+}
+
 #[derive(Clone)]
 pub struct Remote {
     session: Arc<RawSftpSession>,
     lost: watch::Receiver<bool>,
     posix_rename: bool,
     fsync: bool,
+    read_length: usize,
+    write_length: usize,
 }
 
 impl Remote {
@@ -190,11 +241,23 @@ impl Remote {
             lost,
             posix_rename: false,
             fsync: false,
+            read_length: PLAIN_REQUEST,
+            write_length: PLAIN_REQUEST,
         };
         let version = remote.call(remote.session.init()).await?;
         let has = |name: &str| version.extensions.get(name).is_some_and(|v| v == "1");
         remote.posix_rename = has(POSIX_RENAME);
         remote.fsync = has(FSYNC);
+        if has(LIMITS) {
+            match remote.call(remote.session.limits()).await {
+                Ok(limits) => {
+                    remote.read_length = request_length(limits.max_read_len);
+                    remote.write_length = request_length(limits.max_write_len);
+                }
+                Err(error) if error.kind == ErrorKind::Lost => return Err(error),
+                Err(error) => tracing::debug!(%error, "Ignoring the server's transfer limits"),
+            }
+        }
         Ok(remote)
     }
 
@@ -234,14 +297,18 @@ impl Remote {
     }
 }
 
+/// A read's data and how long the reply took.
+type Reply = (Option<Vec<u8>>, Duration);
+
 /// The offset of a read in flight and its result.
-type PendingRead = (u64, JoinHandle<Result<Option<Vec<u8>>>>);
+type PendingRead = (u64, JoinHandle<Result<Reply>>);
 
 struct RemoteReader {
     remote: Remote,
     handle: SftpHandle,
     next_offset: u64,
     size_hint: u64,
+    pace: Pace,
     pending: VecDeque<PendingRead>,
     done: bool,
 }
@@ -281,33 +348,39 @@ impl ChunkReader for RemoteReader {
         if self.done {
             return Ok(None);
         }
-        while self.pending.len() < WINDOW
+        let length = self.remote.read_length;
+        while self.pace.admits(self.pending.len() * length, length)
             && (self.next_offset < self.size_hint || self.pending.is_empty())
         {
             let (remote, handle) = (self.remote.clone(), self.handle.clone());
             let offset = self.next_offset;
             self.pending.push_back((
                 offset,
-                tokio::spawn(async move { remote.read_at(&handle, offset, CHUNK_SIZE).await }),
+                tokio::spawn(async move {
+                    let sent = Instant::now();
+                    let data = remote.read_at(&handle, offset, length).await?;
+                    Ok((data, sent.elapsed()))
+                }),
             ));
-            self.next_offset += CHUNK_SIZE as u64;
+            self.next_offset += length as u64;
         }
         let Some((offset, task)) = self.pending.pop_front() else {
             return Ok(None);
         };
-        let first = task
+        let (first, took) = task
             .await
             .map_err(|error| TransferError::other(error.to_string()))??;
+        self.pace.observe(took, length);
         let Some(mut data) = first.filter(|data| !data.is_empty()) else {
             self.done = true;
             return Ok(None);
         };
         // Servers may return less than requested before the end of the file.
-        while data.len() < CHUNK_SIZE {
+        while data.len() < length {
             let at = offset + data.len() as u64;
             match self
                 .remote
-                .read_at(&self.handle, at, CHUNK_SIZE - data.len())
+                .read_at(&self.handle, at, length - data.len())
                 .await?
             {
                 Some(more) if !more.is_empty() => data.extend(more),
@@ -334,14 +407,18 @@ struct RemoteWriter {
     remote: Remote,
     handle: Option<SftpHandle>,
     offset: u64,
-    pending: VecDeque<JoinHandle<Result<()>>>,
+    pace: Pace,
+    /// When each write in flight was sent, its length and its reply.
+    pending: VecDeque<(Instant, usize, PendingWrite)>,
+    in_flight: usize,
 }
 
 impl RemoteWriter {
     async fn reap(&mut self) -> Result<()> {
-        if let Some(task) = self.pending.pop_front() {
-            task.await
-                .map_err(|error| TransferError::other(error.to_string()))??;
+        if let Some((sent, length, reply)) = self.pending.pop_front() {
+            self.in_flight -= length;
+            self.remote.call(reply).await?;
+            self.pace.observe(sent.elapsed(), length);
         }
         Ok(())
     }
@@ -353,19 +430,19 @@ impl ChunkWriter for RemoteWriter {
         let Some(handle) = self.handle.clone() else {
             return Err(TransferError::other("The remote file is closed"));
         };
-        for chunk in data.chunks(CHUNK_SIZE) {
-            if self.pending.len() >= WINDOW {
+        for chunk in data.chunks(self.remote.write_length) {
+            while !self.pace.admits(self.in_flight, chunk.len()) {
                 self.reap().await?;
             }
-            let (remote, handle, chunk) = (self.remote.clone(), handle.clone(), chunk.to_vec());
-            let offset = self.offset;
+            // Sent at once; the reply is collected later.
+            let reply = self
+                .remote
+                .session
+                .write_nowait(&handle, self.offset, chunk)
+                .map_err(convert)?;
             self.offset += chunk.len() as u64;
-            self.pending.push_back(tokio::spawn(async move {
-                remote
-                    .call(remote.session.write(handle, offset, chunk))
-                    .await
-                    .map(|_| ())
-            }));
+            self.in_flight += chunk.len();
+            self.pending.push_back((Instant::now(), chunk.len(), reply));
         }
         Ok(())
     }
@@ -408,9 +485,6 @@ impl ChunkWriter for RemoteWriter {
 
 impl Drop for RemoteWriter {
     fn drop(&mut self) {
-        for task in &self.pending {
-            task.abort();
-        }
         if let Some(handle) = self.handle.take() {
             self.remote.discard_handle(handle);
         }
@@ -458,6 +532,7 @@ impl Endpoint for Remote {
             handle,
             next_offset: 0,
             size_hint,
+            pace: Pace::new(),
             pending: VecDeque::new(),
             done: false,
         }))
@@ -478,7 +553,9 @@ impl Endpoint for Remote {
             remote: self.clone(),
             handle: Some(handle),
             offset: 0,
+            pace: Pace::new(),
             pending: VecDeque::new(),
+            in_flight: 0,
         }))
     }
 
@@ -533,5 +610,49 @@ impl Endpoint for Remote {
             .await
             .map(|_| ())
             .map_err(|error| error.context(format!("Cannot remove {path}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REQUEST: usize = CHUNK_SIZE;
+    const QUICK: Duration = Duration::from_millis(2);
+
+    #[test]
+    fn prompt_replies_widen_the_window_up_to_its_bound() {
+        let mut pace = Pace::new();
+        assert!(!pace.admits(MIN_IN_FLIGHT, REQUEST));
+        // A long path is not a queue: every reply takes as long.
+        for _ in 0..100 {
+            pace.observe(Duration::from_millis(300), REQUEST);
+        }
+        assert!(pace.admits(MAX_IN_FLIGHT - REQUEST, REQUEST));
+        assert!(!pace.admits(MAX_IN_FLIGHT, REQUEST));
+    }
+
+    #[test]
+    fn delayed_replies_narrow_the_window_but_never_below_the_start() {
+        let mut pace = Pace::new();
+        for _ in 0..100 {
+            pace.observe(QUICK, REQUEST);
+        }
+        for _ in 0..100 {
+            pace.observe(QUICK + QUEUE_DELAY * 2, REQUEST);
+        }
+        assert!(pace.admits(MIN_IN_FLIGHT - REQUEST, REQUEST));
+        assert!(!pace.admits(MIN_IN_FLIGHT, REQUEST));
+        pace.observe(QUICK, REQUEST);
+        assert!(pace.admits(MIN_IN_FLIGHT, REQUEST));
+    }
+
+    #[test]
+    fn request_sizes_follow_the_server_within_bounds() {
+        assert_eq!(request_length(0), PLAIN_REQUEST);
+        assert_eq!(request_length(16 * 1024), 16 * 1024);
+        assert_eq!(request_length(261_120), CHUNK_SIZE);
+        assert_eq!(request_length(u64::MAX), CHUNK_SIZE);
+        assert_eq!(request_length(1), 4 * 1024);
     }
 }

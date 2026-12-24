@@ -723,10 +723,45 @@ const HOST_KEY_ORDER: &[ssh_key::Algorithm] = &[
     ssh_key::Algorithm::Rsa { hash: None },
 ];
 
+/// The ciphers offered, most preferred first. AES-GCM moves files about twice as
+/// fast as ChaCha20 where the processor does AES itself, and slower elsewhere.
+fn cipher_order(hardware_aes: bool) -> &'static [cipher::Name] {
+    const AES_FIRST: &[cipher::Name] = &[
+        cipher::AES_256_GCM,
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_CTR,
+        cipher::AES_192_CTR,
+        cipher::AES_128_CTR,
+    ];
+    const CHACHA_FIRST: &[cipher::Name] = &[
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_GCM,
+        cipher::AES_256_CTR,
+        cipher::AES_192_CTR,
+        cipher::AES_128_CTR,
+    ];
+    if hardware_aes {
+        AES_FIRST
+    } else {
+        CHACHA_FIRST
+    }
+}
+
+fn hardware_aes() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return std::arch::is_x86_feature_detected!("aes")
+        && std::arch::is_x86_feature_detected!("pclmulqdq");
+    #[cfg(target_arch = "aarch64")]
+    return std::arch::is_aarch64_feature_detected!("aes");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    false
+}
+
 fn client_config(options: &ConnectionOptions) -> client::Config {
     let mut config = client::Config::default();
     config.preferred.kex = Cow::Borrowed(KEX_ORDER);
     config.preferred.key = Cow::Borrowed(HOST_KEY_ORDER);
+    config.preferred.cipher = Cow::Borrowed(cipher_order(hardware_aes()));
     if options.enable_compression {
         config.preferred.compression = Cow::Borrowed(&[
             russh::compression::ZLIB,
@@ -1177,10 +1212,22 @@ mod tests {
              diffie-hellman-group15-sha512,diffie-hellman-group14-sha256,\
              ext-info-c,ext-info-s,kex-strict-c-v00@openssh.com,kex-strict-s-v00@openssh.com"
         );
-        assert_eq!(
-            names(preferred.cipher.iter().map(AsRef::as_ref).collect()),
-            "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr"
-        );
+        for (hardware_aes, expected) in [
+            (
+                true,
+                "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr,aes192-ctr,\
+                 aes128-ctr",
+            ),
+            (
+                false,
+                "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr,aes192-ctr,\
+                 aes128-ctr",
+            ),
+        ] {
+            let order = cipher_order(hardware_aes);
+            assert_eq!(names(order.iter().map(AsRef::as_ref).collect()), expected);
+        }
+        assert_eq!(&*preferred.cipher, cipher_order(hardware_aes()));
         assert_eq!(
             names(preferred.mac.iter().map(AsRef::as_ref).collect()),
             "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,\

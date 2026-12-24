@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::error::{ErrorKind, TransferError};
 use super::progress::Stamp;
 
-pub const CHUNK_SIZE: usize = 32 * 1024;
+pub const CHUNK_SIZE: usize = 64 * 1024;
 
 pub type Result<T> = std::result::Result<T, TransferError>;
 

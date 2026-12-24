@@ -1,252 +1,54 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
-  import * as api from '$lib/api/invoke'
+  import { onDestroy, untrack } from 'svelte'
+  import { signalRemoteProcess, toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
-  import { getCached, setCache } from '$lib/utils/toolCache'
+  import { errorText } from '$lib/tools/errors'
+  import { parsePorts, type PortEntry } from '$lib/tools/ports'
+  import { createRequestScope } from '$lib/tools/requests'
+  import { createResource } from '$lib/tools/resource.svelte'
+  import PanelStatus from './shared/PanelStatus.svelte'
+  import SignalDialog from './shared/SignalDialog.svelte'
 
-  interface PortEntry {
-    proto: string
-    state: string
-    localIp: string
-    port: string
-    peerIp: string
-    peerPort: string
-    processName: string
-    pid: string
-  }
+  const MAX_ROWS = 1000
 
-  let { sessionId }: { sessionId: string } = $props()
+  let { sessionId, hostLabel, isVisible = true }: { sessionId: string; hostLabel: string; isVisible?: boolean } = $props()
 
-  let ports = $state<PortEntry[]>([])
-  let loading = $state(false)
-  let error = $state('')
   let filter = $state('')
   let protoFilter = $state<'ALL' | 'TCP' | 'UDP'>('ALL')
   let stateFilter = $state<'ALL' | 'LISTEN' | 'ESTABLISHED'>('ALL')
   let autoRefreshSecs = $state<number>(0) // 0 = paused
-  let refreshTimer: ReturnType<typeof setInterval> | null = null
 
-  // Kill PID modal
-  let killTarget = $state<{ pid: string; process: string; port: string } | null>(null)
+  const scope = untrack(() => createRequestScope(sessionId, toolCancel))
+  onDestroy(scope.dispose)
+
+  const snapshot = createResource({
+    scope,
+    cacheKey: untrack(() => `${sessionId}:ports`),
+    active: () => isVisible,
+    refreshSecs: () => autoRefreshSecs,
+    fetch: async (requestId) => {
+      const result = await toolSnapshot(sessionId, requestId, 'ports')
+      const rows = parsePorts(result.stdout)
+      if (!rows.length && result.exitCode !== 0) throw result.stderr.trim() || t('remoteTools.noOutput')
+      return { rows, truncated: result.truncated, timedOut: result.timedOut }
+    },
+  })
+
+  let ports = $derived(snapshot.data?.rows ?? [])
+
+  let target = $state.raw<PortEntry | null>(null)
   let killing = $state(false)
 
-  $effect(() => {
-    if (sessionId) {
-      const cached = getCached<PortEntry[]>(`${sessionId}:ports`)
-      if (cached && cached.length > 0) {
-        ports = cached
-      } else {
-        refresh()
-      }
-    }
-  })
-
-  $effect(() => {
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
-    if (autoRefreshSecs > 0 && sessionId) {
-      refreshTimer = setInterval(() => {
-        if (!loading) refresh()
-      }, autoRefreshSecs * 1000)
-    }
-  })
-
-  onDestroy(() => {
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
-  })
-
-  async function refresh() {
-    if (!sessionId || loading) return
-    loading = true
-    error = ''
-    try {
-      const cmd = `ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null || lsof -i -P -n 2>/dev/null`
-      const result = await api.remoteExec(sessionId, cmd, 8)
-      ports = parsePortOutput(result.stdout)
-      setCache(`${sessionId}:ports`, ports)
-    } catch (e) {
-      error = String(e)
-    } finally {
-      loading = false
-    }
-  }
-
-  function parsePortOutput(output: string): PortEntry[] {
-    const lines = output.split('\n').filter((l) => l.trim())
-    if (lines.length === 0) return []
-
-    const firstLine = lines[0].trim()
-    if (firstLine.startsWith('Netid') || firstLine.startsWith('State')) {
-      return parseSs(lines)
-    } else if (firstLine.startsWith('Active Internet') || firstLine.startsWith('Proto')) {
-      return parseNetstat(lines)
-    } else if (firstLine.startsWith('COMMAND') && firstLine.includes('PID')) {
-      return parseLsof(lines)
-    }
-
-    // Default heuristic
-    return parseSs(lines)
-  }
-
-  function parseSs(lines: string[]): PortEntry[] {
-    const entries: PortEntry[] = []
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (trimmed.startsWith('Netid') || trimmed.startsWith('Recv-Q')) continue
-      const parts = trimmed.split(/\s+/)
-      // Typical: [Netid, State, Recv-Q, Send-Q, Local Address:Port, Peer Address:Port, Process?]
-      if (parts.length >= 5) {
-        const proto = parts[0].toUpperCase()
-        const state = parts[1]
-        const local = parts[4] || ''
-        const peer = parts[5] || ''
-        const processPart = parts.slice(6).join(' ')
-
-        const { ip: localIp, port } = splitIpPort(local)
-        const { ip: peerIp, port: peerPort } = splitIpPort(peer)
-        const { processName, pid } = extractProcessInfo(processPart)
-
-        entries.push({
-          proto,
-          state,
-          localIp,
-          port,
-          peerIp,
-          peerPort,
-          processName,
-          pid,
-        })
-      }
-    }
-    return entries
-  }
-
-  function parseNetstat(lines: string[]): PortEntry[] {
-    const entries: PortEntry[] = []
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (trimmed.startsWith('Active') || trimmed.startsWith('Proto')) continue
-      const parts = trimmed.split(/\s+/)
-      // Proto Recv-Q Send-Q Local_Address Foreign_Address State? PID/Program
-      if (parts.length >= 4) {
-        const proto = parts[0].toUpperCase()
-        const local = parts[3] || ''
-        const peer = parts[4] || ''
-        let state = 'LISTEN'
-        let procStr = ''
-
-        if (proto.includes('UDP')) {
-          state = 'UNCONN'
-          procStr = parts.slice(5).join(' ')
-        } else {
-          state = parts[5] || 'LISTEN'
-          procStr = parts.slice(6).join(' ')
-        }
-
-        const { ip: localIp, port } = splitIpPort(local)
-        const { ip: peerIp, port: peerPort } = splitIpPort(peer)
-        const { processName, pid } = extractProcessInfo(procStr)
-
-        entries.push({
-          proto,
-          state,
-          localIp,
-          port,
-          peerIp,
-          peerPort,
-          processName,
-          pid,
-        })
-      }
-    }
-    return entries
-  }
-
-  function parseLsof(lines: string[]): PortEntry[] {
-    const entries: PortEntry[] = []
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (trimmed.startsWith('COMMAND')) continue
-      const parts = trimmed.split(/\s+/)
-      // COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
-      if (parts.length >= 9) {
-        const processName = parts[0]
-        const pid = parts[1]
-        const proto = (parts[7] || 'TCP').toUpperCase()
-        const namePart = parts[8] || ''
-        const stateMatch = line.match(/\((LISTEN|ESTABLISHED)\)/)
-        const state = stateMatch ? stateMatch[1] : (proto.includes('UDP') ? 'UNCONN' : 'LISTEN')
-
-        const cleanName = namePart.replace(/\(.*?\)/, '').trim()
-        const { ip: localIp, port } = splitIpPort(cleanName)
-
-        entries.push({
-          proto,
-          state,
-          localIp,
-          port,
-          peerIp: '*',
-          peerPort: '*',
-          processName,
-          pid,
-        })
-      }
-    }
-    return entries
-  }
-
-  function splitIpPort(addressWithPort: string): { ip: string; port: string } {
-    if (!addressWithPort || addressWithPort === '*') return { ip: '*', port: '*' }
-
-    // Handle IPv6 like [::1]:80 or :::80
-    const lastColon = addressWithPort.lastIndexOf(':')
-    if (lastColon !== -1) {
-      const ip = addressWithPort.substring(0, lastColon) || '*'
-      const port = addressWithPort.substring(lastColon + 1)
-      return { ip, port }
-    }
-    return { ip: addressWithPort, port: '' }
-  }
-
-  function extractProcessInfo(raw: string): { processName: string; pid: string } {
-    if (!raw || raw === '-') return { processName: '-', pid: '' }
-
-    // Match ss format: users:(("sshd",pid=1234,fd=3))
-    const ssPid = raw.match(/pid=(\d+)/)
-    const ssName = raw.match(/"([^"]+)"/)
-    if (ssPid || ssName) {
-      return {
-        processName: ssName ? ssName[1] : '-',
-        pid: ssPid ? ssPid[1] : '',
-      }
-    }
-
-    // Match netstat format: 1234/nginx
-    const netstatMatch = raw.match(/^(\d+)\/(.+)$/)
-    if (netstatMatch) {
-      return {
-        pid: netstatMatch[1],
-        processName: netstatMatch[2],
-      }
-    }
-
-    return { processName: raw, pid: '' }
-  }
-
-  async function killProcess(pid: string, sig: number = 15) {
-    if (!sessionId) return
+  async function sendSignal(signal: number) {
+    if (!target) return
     killing = true
     try {
-      await api.signalRemoteProcess(sessionId, Number(pid), sig)
-      killTarget = null
-      await refresh()
+      await signalRemoteProcess(sessionId, Number(target.pid), signal, target.startTime)
+      target = null
+      await snapshot.load()
     } catch (e) {
-      error = String(e)
+      target = null
+      snapshot.error = errorText(e)
     } finally {
       killing = false
     }
@@ -273,6 +75,8 @@
       )
     }),
   )
+
+  let visiblePorts = $derived(filteredPorts.slice(0, MAX_ROWS))
 </script>
 
 <div class="port-viewer" role="region" aria-label="Port viewer">
@@ -363,11 +167,11 @@
     <button
       type="button"
       class="action-btn"
-      onclick={refresh}
-      disabled={loading}
+      onclick={snapshot.load}
+      disabled={snapshot.loading}
       title="Refresh listening ports"
     >
-      {#if loading}
+      {#if snapshot.loading}
         <span class="spin">↻</span>
       {:else}
         <span>↻</span> Refresh
@@ -379,12 +183,24 @@
     </div>
   </div>
 
-  {#if error}
-    <div class="error-banner">
-      <span>⚠️ {error}</span>
-      <button class="dismiss-btn" onclick={() => (error = '')}>✕</button>
+  {#if snapshot.error}
+    <div class="error-banner" role="alert">
+      <span>⚠️ {snapshot.error}</span>
+      <button class="dismiss-btn" onclick={() => (snapshot.error = '')} aria-label={t('remoteTools.dismiss')}>✕</button>
     </div>
   {/if}
+
+  <PanelStatus
+    sampledAt={snapshot.sampledAt}
+    failed={!!snapshot.error}
+    {isVisible}
+    notes={[
+      filteredPorts.length > MAX_ROWS && t('remoteTools.rowsTruncated', { shown: String(MAX_ROWS), total: String(filteredPorts.length) }),
+      snapshot.data?.truncated && t('remoteTools.outputTruncated'),
+      snapshot.data?.timedOut && t('remoteTools.partial'),
+      ports.some((p) => !p.pid) && t('remoteTools.portOwnersHidden'),
+    ]}
+  />
 
   <!-- Data Table -->
   <div class="table-container">
@@ -402,7 +218,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each filteredPorts as p (p.proto + p.localIp + p.port + p.pid)}
+        {#each visiblePorts as p, index (index)}
           <tr>
             <td>
               <span class="proto-tag" class:tcp={p.proto.includes('TCP')} class:udp={p.proto.includes('UDP')}>
@@ -432,7 +248,7 @@
                 <button
                   type="button"
                   class="kill-btn"
-                  onclick={() => killTarget = { pid: p.pid, process: p.processName, port: p.port }}
+                  onclick={() => (target = p)}
                   title={`Stop process ${p.processName} (PID ${p.pid})`}
                 >
                   Kill
@@ -444,7 +260,7 @@
       </tbody>
     </table>
 
-    {#if filteredPorts.length === 0 && !loading}
+    {#if filteredPorts.length === 0 && !snapshot.loading}
       <div class="empty-state">
         <p>{ports.length === 0 ? 'No open or listening ports found' : 'No ports match your current filter'}</p>
       </div>
@@ -452,45 +268,17 @@
   </div>
 </div>
 
-<!-- Kill Confirmation Dialog -->
-{#if killTarget}
-  <div class="modal-backdrop" onclick={() => (killTarget = null)} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="modal-dialog" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
-      <div class="modal-header">
-        <h3>Terminate Port Process</h3>
-        <button class="close-btn" onclick={() => (killTarget = null)}>✕</button>
-      </div>
-      <div class="modal-body">
-        <p>Are you sure you want to stop the process listening on port <strong>{killTarget.port}</strong>?</p>
-        <div class="info-box">
-          <div><strong>Process:</strong> <code>{killTarget.process}</code></div>
-          <div><strong>PID:</strong> <span class="mono">{killTarget.pid}</span></div>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" onclick={() => (killTarget = null)} disabled={killing}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="btn btn-warning"
-          onclick={() => killProcess(killTarget!.pid, 15)}
-          disabled={killing}
-        >
-          SIGTERM (15)
-        </button>
-        <button
-          type="button"
-          class="btn btn-danger"
-          onclick={() => killProcess(killTarget!.pid, 9)}
-          disabled={killing}
-        >
-          Force Kill (9)
-        </button>
-      </div>
-    </div>
-  </div>
+{#if target}
+  <SignalDialog
+    pid={target.pid}
+    processName={target.processName}
+    detail={`${target.proto} ${target.localIp}:${target.port}`}
+    {hostLabel}
+    verified={target.startTime !== null}
+    busy={killing}
+    onConfirm={sendSignal}
+    onCancel={() => (target = null)}
+  />
 {/if}
 
 <style>
@@ -788,107 +576,4 @@
   }
 
   /* Modal */
-  .modal-backdrop {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.65);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .modal-dialog {
-    background: var(--bg-secondary, #1a1e27);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.15));
-    border-radius: 8px;
-    width: 420px;
-    max-width: 90vw;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-    overflow: hidden;
-  }
-
-  .modal-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-  }
-
-  .modal-header h3 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: #f87171;
-  }
-
-  .close-btn {
-    background: none;
-    border: none;
-    color: var(--text-muted, #64748b);
-    cursor: pointer;
-    font-size: 12px;
-  }
-
-  .modal-body {
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    font-size: 13px;
-  }
-
-  .info-box {
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-    border-radius: 6px;
-    padding: 10px 12px;
-    font-size: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .modal-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    padding: 12px 16px;
-    border-top: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-    background: rgba(0, 0, 0, 0.15);
-  }
-
-  .btn {
-    padding: 6px 12px;
-    border-radius: 5px;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    border: none;
-    transition: all 0.15s ease;
-  }
-
-  .btn-secondary {
-    background: var(--bg-primary, #232834);
-    color: var(--text-secondary, #cbd5e1);
-  }
-
-  .btn-warning {
-    background: #d97706;
-    color: #ffffff;
-  }
-
-  .btn-danger {
-    background: #dc2626;
-    color: #ffffff;
-  }
-
-  .btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
 </style>

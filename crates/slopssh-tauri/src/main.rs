@@ -21,13 +21,13 @@ use commands::{
     move_session, open_in_editor, plugin_discover, plugin_fire_event, plugin_get_all_settings,
     plugin_get_setting, plugin_list, plugin_remove, plugin_set_enabled, plugin_set_setting,
     plugin_show_notification, port_forward_list, port_forward_start, port_forward_stop,
-    read_log_tail, read_public_key, remote_exec, save_settings, save_tab_state,
-    search_remote_files, sftp_connect, sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir,
-    sftp_read_file, sftp_remove, sftp_rename, sftp_stat, sftp_write_file, signal_remote_process,
-    ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected, ssh_open_shell,
-    ssh_resize_shell, ssh_write_shell, transfer_cancel, transfer_clear_completed,
-    transfer_download, transfer_list, transfer_upload, update_session, update_snippet,
-    update_tray_tooltip,
+    read_public_key, save_settings, save_tab_state, search_remote_files, sftp_connect,
+    sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir, sftp_read_file, sftp_remove,
+    sftp_rename, sftp_stat, sftp_write_file, signal_remote_process, ssh_close_shell, ssh_connect,
+    ssh_disconnect, ssh_is_connected, ssh_open_shell, ssh_resize_shell, ssh_write_shell,
+    tool_cancel, tool_capabilities, tool_log_page, tool_log_search, tool_snapshot, transfer_cancel,
+    transfer_clear_completed, transfer_download, transfer_list, transfer_upload, update_session,
+    update_snippet, update_tray_tooltip,
 };
 use state::AppState;
 
@@ -90,6 +90,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(AppState::new(settings, session_store))
+        .manage(slopssh_core::tools::requests::ToolRequests::default())
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
@@ -133,11 +134,14 @@ pub fn run() {
             transfer_cancel,
             transfer_list,
             transfer_clear_completed,
-            remote_exec,
+            tool_cancel,
+            tool_capabilities,
+            tool_snapshot,
+            tool_log_page,
+            tool_log_search,
             analyze_remote_directory,
             search_remote_files,
             signal_remote_process,
-            read_log_tail,
             archive_create,
             archive_extract,
             list_local_keys,

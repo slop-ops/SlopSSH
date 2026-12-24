@@ -1,14 +1,28 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
   import * as api from '$lib/api/invoke'
+  import { toolCancel } from '$lib/api/tools'
+  import ConfirmDialog from '../common/ConfirmDialog.svelte'
+  import { createRequestScope } from '$lib/tools/requests'
   import type { SshKeyInfo } from '$lib/types'
   import { t } from '$lib/utils/i18n'
 
   let {
     sessionId,
+    hostLabel,
+    canExec = true,
+    isVisible = true,
   }: {
     sessionId: string
+    hostLabel: string
+    /** False for accounts that cannot run commands. */
+    canExec?: boolean
+    isVisible?: boolean
   } = $props()
+
+  const scope = untrack(() => createRequestScope(sessionId, toolCancel))
+  let loaded = false
+  let deployTarget = $state.raw<SshKeyInfo | null>(null)
 
   let localKeys = $state<SshKeyInfo[]>([])
   let remoteKeys = $state<SshKeyInfo[]>([])
@@ -30,23 +44,28 @@
   }
 
   onDestroy(() => {
+    scope.dispose()
     for (const id of timers) clearTimeout(id)
   })
 
   $effect(() => {
-    loadKeys()
+    const active = isVisible
+    untrack(() => {
+      if (!active) scope.cancelAll()
+      else if (!loaded) loadKeys()
+    })
   })
 
   async function loadKeys() {
     loading = true
     error = ''
     try {
-      const [local, remote] = await Promise.all([
-        api.listLocalKeys(),
-        sessionId ? api.listRemoteKeys(sessionId) : Promise.resolve([]),
-      ])
-      localKeys = local
-      remoteKeys = remote
+      const result = await scope.run(() =>
+        Promise.all([api.listLocalKeys(), canExec ? api.listRemoteKeys(sessionId) : Promise.resolve([])]),
+      )
+      if (!result) return
+      ;[localKeys, remoteKeys] = result
+      loaded = true
     } catch (e) {
       error = String(e)
     } finally {
@@ -128,11 +147,11 @@
                 {/if}
               </div>
               <div class="key-actions">
-                {#if key.has_public_key && sessionId}
+                {#if key.has_public_key && canExec}
                   <button
                     class="btn btn-sm"
                     disabled={deploying === key.path}
-                    onclick={() => deployKey(key.path)}
+                    onclick={() => (deployTarget = key)}
                   >
                     {deploying === key.path ? t('tools.deploying') : t('tools.deploy')}
                   </button>
@@ -144,7 +163,9 @@
       {/if}
     </div>
 
-    {#if sessionId}
+    {#if !canExec}
+      <div class="empty">{t('remoteTools.keysNeedExec')}</div>
+    {:else}
       <div class="keys-section">
         <h4>{t('tools.remoteKeys', { count: String(remoteKeys.length) })}</h4>
         {#if remoteKeys.length === 0}
@@ -164,6 +185,20 @@
       </div>
     {/if}
   {/if}
+
+  <ConfirmDialog
+    open={deployTarget !== null}
+    title={t('remoteTools.deployTitle')}
+    message={t('remoteTools.deployMessage', { key: deployTarget?.name ?? '', host: hostLabel })}
+    confirmLabel={t('tools.deploy')}
+    cancelLabel={t('common.cancel')}
+    onconfirm={() => {
+      const key = deployTarget
+      deployTarget = null
+      if (key) deployKey(key.path)
+    }}
+    oncancel={() => (deployTarget = null)}
+  />
 
   {#if showGenerate}
     <div class="dialog-overlay" onclick={() => (showGenerate = false)} onkeydown={(e) => { if (e.key === 'Escape') showGenerate = false }} role="none">

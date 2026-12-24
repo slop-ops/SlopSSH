@@ -1,0 +1,68 @@
+# Known limitations
+
+What SlopSSH does not do, or has not been shown to do. Sign-in, proxy, jump
+host, forwarding, X11 and import limits are in the
+[supported-feature table](supported-features.md).
+
+## Testing and platforms
+
+- No installed package has been tested on any system. Windows behaviour is
+  unverified. There is no macOS package.
+- Packages are not signed.
+- No usability study or pilot has been run yet.
+- Performance has no verified targets.
+
+## Workspace
+
+- After a restart, or when a closed tab is reopened, remote panes are offline
+  until you connect them. Processes and scrollback are not restored; local panes
+  start new shells.
+- A tab holds at most 16 panes and there are at most 64 tabs.
+- Closing the window hides SlopSSH to the tray when a tray is available; use
+  **Quit** to exit.
+- Folders for saved hosts can be created but not renamed or deleted in the
+  interface.
+- Opening a `.slopssh` file from the file manager does not import it. Use
+  **Import sessions**.
+
+## Files
+
+- File access uses SFTP. A server without it has no Files view.
+- Folders cannot be transferred. Archive them first. Archiving and extraction run
+  commands on the server.
+- An interrupted transfer starts again from the beginning. The partial file is
+  listed so that you can delete it.
+- The built-in editor edits remote files up to 10 MiB in UTF-8 or UTF-16.
+  Files it cannot reproduce byte for byte are rejected.
+- **Parallel Transfers** (default 4, at most 16) limits transfers per host. The
+  server's own limits, such as OpenSSH `MaxSessions`, can be lower and make some
+  transfers fail; lower the setting if that happens.
+
+## Tools
+
+- The remote tools expect Linux with OpenSSH and the usual utilities. A panel
+  says which one is missing. Accounts limited to SFTP cannot run them.
+- Results can be partial when permission is denied or a time or size limit is
+  reached; the panel says so.
+
+## Credentials
+
+- Passwords and passphrases are kept in the system keyring. Without a usable
+  keyring they are kept in memory and lost on exit.
+- Keyboard-interactive answers and jump host answers typed while connecting are
+  not saved. Jump host passwords and key passphrases can be saved from the
+  session editor.
+- The older `credentials.json` store is obfuscation, not protection: its key is
+  derived from the configuration path and user name. Migrate it in
+  **Settings → Connection**.
+
+## Language
+
+- English is complete. The Chinese, German, French, Spanish, Portuguese and
+  Russian translations cover only part of the interface; the rest appears in
+  English. Native menus and tray entries are English only.
+
+## Plugins
+
+- Plugins are a preview that packaged builds leave out. See the
+  [plugin guide](plugins.md) for what they can do and how to build with them.

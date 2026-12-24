@@ -26,23 +26,11 @@ pub async fn save_settings(
     }
     slopssh_core::config::settings::SettingsManager::save(&mut new_settings)
         .map_err(|e| e.to_string())?;
+    state
+        .transfer_engine
+        .set_per_host(new_settings.transfer_parallel_count as usize);
     *settings_guard = new_settings;
     Ok(())
-}
-
-#[tauri::command]
-pub fn detect_editors() -> Result<serde_json::Value, String> {
-    tracing::debug!("detect_editors");
-    let editors = slopssh_core::config::editor::detect_editors();
-    serde_json::to_value(&editors).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn open_in_editor(state: State<'_, AppState>, file_path: String) -> Result<(), String> {
-    tracing::debug!(file_path = %file_path, "open_in_editor");
-    let settings = state.settings.lock().await;
-    let editor = &settings.external_editor;
-    slopssh_core::config::editor::open_in_editor(editor, &file_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

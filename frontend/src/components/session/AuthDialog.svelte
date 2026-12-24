@@ -36,7 +36,7 @@
   }
 
   function promptLabel(challenge: AuthChallenge, text: string) {
-    if (challenge.kind === 'password') return t('routes.password')
+    if (challenge.kind === 'password' || challenge.kind === 'proxy_password') return t('routes.password')
     if (challenge.kind === 'passphrase') return t('routes.passphrase')
     return text || t('routes.response')
   }
@@ -57,7 +57,7 @@
         <h2 id="auth-title">{title(challenge)}</h2>
         <p class="target">
           <strong>{challenge.username}@{challenge.host}</strong> · {t('routes.port', { port: String(challenge.port) })}
-          · {challenge.hop ? t('routes.jumpHop', { hop: String(challenge.hop) }) : t('routes.destination')}
+          · {#if challenge.kind === 'proxy_password'}{t('routes.proxyServer')}{:else}{challenge.hop ? t('routes.jumpHop', { hop: String(challenge.hop) }) : t('routes.destination')}{/if}
         </p>
         {#if challenge.key_path}<p class="target">{t('routes.keyFile', { path: challenge.key_path })}</p>{/if}
         {#if challenge.retry}<p class="retry" role="alert">{t(`routes.authRetry_${challenge.kind}`)}</p>{/if}
@@ -74,7 +74,7 @@
             <input data-answer type={field.echo ? 'text' : 'password'} autocomplete="off" spellcheck="false" />
           </label>
         {/each}
-        {#if challenge.kind === 'password' && challenge.hop === null}
+        {#if (challenge.kind === 'password' && challenge.hop === null) || challenge.kind === 'proxy_password'}
           <label class="save"><input type="checkbox" /> <span>{t('routes.savePassword')}</span></label>
         {/if}
         <div class="actions">

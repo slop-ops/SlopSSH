@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
   import { onDestroy, untrack } from 'svelte'
   import { toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
@@ -290,8 +291,8 @@
       <div class="gauge-header">
         <span class="gauge-label">{t('tools.networkIO')}</span>
         <span class="gauge-value">
-          <span class="net-rx">&#8595; {formatRate(netRx)}</span>
-          <span class="net-tx">&#8593; {formatRate(netTx)}</span>
+          <span class="net-rx"><Icon name="arrow-down" size={12} /> {formatRate(netRx)}</span>
+          <span class="net-tx"><Icon name="arrow-up" size={12} /> {formatRate(netTx)}</span>
         </span>
       </div>
       {#if netRxHistory.length > 1}

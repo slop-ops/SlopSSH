@@ -179,12 +179,6 @@ export interface ConnectResult {
   host_key_fingerprint: string | null
 }
 
-export interface EditorInfo {
-  name: string
-  command: string
-  path: string | null
-}
-
 export interface RemoteExecResult {
   stdout: string
   exitCode: number

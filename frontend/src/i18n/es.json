@@ -146,16 +146,12 @@
     "scrollback": "Líneas de historial",
     "copyOnSelect": "Copiar al seleccionar",
     "showHidden": "Mostrar archivos ocultos",
-    "confirmDelete": "Confirmar antes de eliminar",
-    "confirmOverwrite": "Confirmar antes de sobrescribir",
-    "defaultEditor": "Editor predeterminado",
     "parallelTransfers": "Transferencias paralelas",
     "timeout": "Tiempo de espera de conexión (segundos)",
     "keepAlive": "Intervalo de keep-alive (segundos)",
     "save": "Guardar",
     "close": "Cerrar",
-    "saved": "Configuración guardada",
-    "editorHint": "Dejar vacío para detección automática. Ingrese nombre de comando o ruta completa."
+    "saved": "Configuración guardada"
   },
   "common": {
     "ok": "OK",

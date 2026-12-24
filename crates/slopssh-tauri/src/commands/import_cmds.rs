@@ -2,11 +2,12 @@ use std::path::{Path, PathBuf};
 
 use slopssh_core::session::folder::SessionFolder;
 use slopssh_core::session::import::{ImportChoice, ImportPreview, SshConfigImporter};
-use slopssh_core::session::portable;
+use slopssh_core::session::{portable, secrets};
 use slopssh_core::snippets::SnippetManager;
 use tauri::State;
 
 use crate::AppState;
+use crate::commands::ssh_cmds::find_session;
 
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,8 +112,26 @@ pub async fn credential_save(
 ) -> Result<(), String> {
     tracing::debug!(session_id = %session_id, field = %field, "credential_save");
     let credential_store = state.credential_store.lock().await;
-    credential_store
-        .save_credential(&session_id, &field, &value)
+    // A blank value removes the saved one.
+    if value.is_empty() {
+        credential_store.delete_credential(&session_id, &field)
+    } else {
+        credential_store.save_credential(&session_id, &field, &value)
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Whether a secret is saved. The value itself never goes to the webview.
+#[tauri::command]
+pub async fn credential_exists(
+    state: State<'_, AppState>,
+    session_id: String,
+    field: String,
+) -> Result<bool, String> {
+    let store = state.credential_store.lock().await;
+    store
+        .get_credential(&session_id, &field)
+        .map(|value| value.is_some())
         .map_err(|e| e.to_string())
 }
 
@@ -143,10 +162,21 @@ pub async fn credential_delete(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    state
-        .credential_store
-        .lock()
-        .await
+    // Jump host passwords are stored under keys of their own.
+    let jumps = {
+        let sessions = state.session_store.lock().await;
+        find_session(sessions.root(), &session_id)
+            .map(secrets::references)
+            .unwrap_or_default()
+    };
+    let store = state.credential_store.lock().await;
+    store
         .delete_all_for_session(&session_id)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    for secret in jumps {
+        store
+            .delete_credential(&secret.id, secret.field)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }

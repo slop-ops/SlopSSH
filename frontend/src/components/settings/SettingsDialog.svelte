@@ -19,7 +19,7 @@
     type CustomPalette,
   } from '$lib/stores/theme.svelte'
   import { loadLocale, t } from '$lib/utils/i18n'
-  import type { Settings, EditorInfo } from '$lib/types'
+  import type { Settings } from '$lib/types'
 
   let { open = $bindable() }: { open: boolean } = $props()
 
@@ -39,10 +39,8 @@
     { id: 'shortcuts', get label() { return t('keys.editor.tab') } },
     { id: 'files', get label() { return t('settings.fileBrowser') } },
     { id: 'connection', get label() { return t('settings.connection') } },
-    { id: 'editor', get label() { return t('settings.editor') } },
   ]
 
-  let detectedEditors: EditorInfo[] = $state([])
   // Only builds with the plugin preview have the tab and its commands.
   let pluginsAvailable = $state(false)
   const pluginTab = { id: 'plugins', get label() { return t('pluginPreview.tab') } }
@@ -53,7 +51,6 @@
   $effect(() => {
     if (open) {
       loadSettings()
-      loadEditors()
       appCapabilities()
         .then((capabilities) => (pluginsAvailable = capabilities.plugins))
         .catch(() => (pluginsAvailable = false))
@@ -83,14 +80,6 @@
         'Courier New',
         'monospace',
       ]
-    }
-  }
-
-  async function loadEditors() {
-    try {
-      detectedEditors = await api.detectEditors()
-    } catch (e) {
-      error = String(e)
     }
   }
 
@@ -279,6 +268,7 @@
                 <option value="warn">Warning</option>
                 <option value="error">Error</option>
               </select>
+              <span class="hint">{t('settings.afterRestart')}</span>
             </div>
           {/if}
 
@@ -370,24 +360,9 @@
               </label>
             </div>
             <div class="field">
-              <label class="checkbox-label">
-                <input type="checkbox" bind:checked={settings.confirm_before_delete} />
-                {t('settings.confirmDelete')}
-              </label>
-            </div>
-            <div class="field">
-              <label class="checkbox-label">
-                <input type="checkbox" bind:checked={settings.confirm_before_overwrite} />
-                {t('settings.confirmOverwrite')}
-              </label>
-            </div>
-            <div class="field">
-              <label for="settings-default-editor">{t('settings.defaultEditor')}</label>
-              <input id="settings-default-editor" type="text" bind:value={settings.default_edit_command} />
-            </div>
-            <div class="field">
               <label for="settings-parallel">{t('settings.parallelTransfers')}</label>
-              <input id="settings-parallel" type="number" bind:value={settings.transfer_parallel_count} min="1" max="16" />
+              <input id="settings-parallel" type="number" bind:value={settings.transfer_parallel_count} min="1" max="16" aria-describedby="settings-parallel-hint" />
+              <span class="hint" id="settings-parallel-hint">{t('settings.parallelHint')}</span>
             </div>
           {/if}
 
@@ -399,37 +374,8 @@
             </div>
             <div class="field">
               <label for="settings-keep-alive">{t('settings.keepAlive')}</label>
-              <input id="settings-keep-alive" type="number" bind:value={settings.keep_alive_interval_secs} min="0" max="600" />
+              <input id="settings-keep-alive" type="number" bind:value={settings.keep_alive_interval_secs} min="10" max="3600" />
             </div>
-          {/if}
-
-          {#if activeTab === 'editor'}
-            <div class="field">
-              <label for="settings-external-editor">{t('settings.externalEditor')}</label>
-              <input id="settings-external-editor" type="text" bind:value={settings.external_editor} placeholder={t('settings.autoDetected')} />
-              <span class="hint">Leave empty for auto-detection. Enter command name or full path.</span>
-            </div>
-            {#if detectedEditors.length > 0}
-              <div class="field">
-                <span class="group-label" id="settings-detected">{t('settings.detectedEditors')}</span>
-                <div class="editor-list" role="group" aria-labelledby="settings-detected">
-                  {#each detectedEditors as editor}
-                    <button
-                      class="editor-item"
-                      class:selected={settings.external_editor === editor.command}
-                      onclick={() => { if (settings) settings.external_editor = editor.command }}
-                    >
-                      <span class="editor-name">{editor.name}</span>
-                      <span class="editor-path">{editor.path || editor.command}</span>
-                    </button>
-                  {/each}
-                </div>
-              </div>
-            {:else}
-              <div class="field">
-                <span class="hint">{t('settings.noEditors')}</span>
-              </div>
-            {/if}
           {/if}
 
           {#if activeTab === 'plugins' && pluginsAvailable}
@@ -554,13 +500,6 @@
   }
 
   .field label,
-  .field .group-label {
-    font-size: 11px;
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
-
   .field input[type="text"],
   .field input[type="number"],
   .field select {
@@ -672,45 +611,6 @@
     color: var(--text-tertiary);
   }
 
-  .editor-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .editor-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: var(--bg-input);
-    border: 1px solid var(--border-primary);
-    border-radius: 4px;
-    padding: 6px 10px;
-    cursor: pointer;
-    color: var(--text-primary);
-    font-size: 12px;
-    font-family: inherit;
-    text-align: left;
-    transition: border-color 0.15s;
-  }
-
-  .editor-item:hover {
-    border-color: var(--border-active);
-  }
-
-  .editor-item.selected {
-    border-color: var(--accent);
-    background: var(--accent-bg);
-  }
-
-  .editor-name {
-    font-weight: 500;
-  }
-
-  .editor-path {
-    font-size: 10px;
-    color: var(--text-tertiary);
-  }
 
   .custom-palette-section {
     margin-top: 12px;

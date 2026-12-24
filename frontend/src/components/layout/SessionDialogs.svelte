@@ -3,6 +3,7 @@
   import NewSessionDialog from '../session/NewSessionDialog.svelte'
   import ImportDialog from '../session/ImportDialog.svelte'
   import type { Profiles } from '$lib/workspace/profiles.svelte'
+  import type { SessionInfo } from '$lib/types'
 
   /** Hosts the session dialogs and gives each a focus trap. */
   let {
@@ -11,7 +12,8 @@
     showImport = $bindable(),
   }: {
     profiles: Profiles
-    newSession: { folderId: string | null } | null
+    /** Open for a new session, or to edit `session`. */
+    newSession: { folderId: string | null; session?: SessionInfo } | null
     showImport: boolean
   } = $props()
 </script>
@@ -20,6 +22,7 @@
   <div use:trapFocus>
     <NewSessionDialog
       initialFolderId={newSession.folderId}
+      session={newSession.session}
       onclose={() => {
         newSession = null
         void profiles.load()

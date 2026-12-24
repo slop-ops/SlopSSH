@@ -82,7 +82,7 @@ test('keeps a rebound shortcut after a reload', async ({ page }) => {
   const dialog = page.getByRole('dialog', { name: 'Settings' })
   await dialog.getByRole('tab', { name: 'Shortcuts' }).click()
   // The last tab of a build without the plugin preview.
-  await expect(dialog.getByRole('tab', { name: 'Editor' })).toBeInViewport({ ratio: 1 })
+  await expect(dialog.getByRole('tab', { name: 'Connection' })).toBeInViewport({ ratio: 1 })
   await dialog.getByRole('searchbox', { name: 'Search shortcuts' }).fill('new local')
   const row = dialog.locator('[data-command="tab.newLocal"]')
   const record = row.getByRole('button', { name: 'Record shortcut for New local terminal' })
@@ -176,6 +176,9 @@ test('previews a multiline snippet and runs it in the focused pane only', async 
   const channels = await opened(page)
   await page.getByRole('button', { name: 'Snippets', exact: true }).click()
   const snippet = page.getByRole('button', { name: /Two lines/ })
+  // The list keeps the line break, and the panel names where it will go.
+  expect(await snippet.locator('.snippet-cmd').innerText()).toBe('echo a\necho b')
+  await expect(page.getByRole('region', { name: 'Snippets' }).getByRole('status')).toContainText('Local 2')
   await snippet.click()
 
   const dialog = page.getByRole('dialog', { name: 'Send multiple lines?' })

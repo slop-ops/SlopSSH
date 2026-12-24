@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
   import { onDestroy, untrack } from 'svelte'
   import { signalRemoteProcess, toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
@@ -99,10 +100,14 @@
   }
 </script>
 
+{#snippet sortMark(column: typeof sortBy)}
+  {#if sortBy === column}<Icon name={sortDir === 'asc' ? 'chevron-up' : 'chevron-down'} size={10} />{/if}
+{/snippet}
+
 <div class="process-viewer" role="region" aria-label="Process viewer">
   <div class="toolbar">
     <div class="search-wrap">
-      <span class="search-icon">🔍</span>
+      <span class="search-icon"><Icon name="search" size={12} /></span>
       <input
         type="text"
         bind:value={filter}
@@ -110,7 +115,7 @@
         class="filter-input"
       />
       {#if filter}
-        <button class="clear-btn" onclick={() => (filter = '')} title="Clear search">✕</button>
+        <button class="clear-btn" onclick={() => (filter = '')} title="Clear search"><Icon name="close" size={12} /></button>
       {/if}
     </div>
 
@@ -126,9 +131,9 @@
 
     <button class="action-btn" onclick={snapshot.load} disabled={snapshot.loading} title="Refresh process table">
       {#if snapshot.loading}
-        <span class="spin">↻</span> Loading...
+        <span class="spin"><Icon name="refresh" size={12} /></span> Loading...
       {:else}
-        <span>↻</span> {t('tools.refresh') || 'Refresh'}
+        <Icon name="refresh" size={12} /> {t('tools.refresh') || 'Refresh'}
       {/if}
     </button>
 
@@ -139,8 +144,8 @@
 
   {#if snapshot.error}
     <div class="error-banner" role="alert">
-      <span>⚠️ {snapshot.error}</span>
-      <button class="dismiss-btn" onclick={() => (snapshot.error = '')} aria-label={t('remoteTools.dismiss')}>✕</button>
+      <span><Icon name="alert" size={12} /> {snapshot.error}</span>
+      <button class="dismiss-btn" onclick={() => (snapshot.error = '')} aria-label={t('remoteTools.dismiss')}><Icon name="close" size={12} /></button>
     </div>
   {/if}
 
@@ -159,29 +164,29 @@
     <table>
       <thead>
         <tr>
-          <th class="sortable col-pid" onclick={() => toggleSort('pid')}>
-            PID {sortBy === 'pid' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-pid" aria-sort={sortBy === 'pid' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('pid')}>
+            PID {@render sortMark('pid')}
           </th>
-          <th class="sortable col-user" onclick={() => toggleSort('user')}>
-            USER {sortBy === 'user' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-user" aria-sort={sortBy === 'user' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('user')}>
+            USER {@render sortMark('user')}
           </th>
-          <th class="sortable col-cpu" onclick={() => toggleSort('cpu')}>
-            CPU% {sortBy === 'cpu' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-cpu" aria-sort={sortBy === 'cpu' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('cpu')}>
+            CPU% {@render sortMark('cpu')}
           </th>
-          <th class="sortable col-mem" onclick={() => toggleSort('mem')}>
-            MEM% {sortBy === 'mem' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-mem" aria-sort={sortBy === 'mem' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('mem')}>
+            MEM% {@render sortMark('mem')}
           </th>
-          <th class="sortable col-rss" onclick={() => toggleSort('rss')}>
-            RSS {sortBy === 'rss' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-rss" aria-sort={sortBy === 'rss' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('rss')}>
+            RSS {@render sortMark('rss')}
           </th>
-          <th class="sortable col-stat" onclick={() => toggleSort('stat')}>
-            STAT {sortBy === 'stat' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-stat" aria-sort={sortBy === 'stat' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('stat')}>
+            STAT {@render sortMark('stat')}
           </th>
-          <th class="sortable col-time" onclick={() => toggleSort('time')}>
-            TIME {sortBy === 'time' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-time" aria-sort={sortBy === 'time' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('time')}>
+            TIME {@render sortMark('time')}
           </th>
-          <th class="sortable col-cmd" onclick={() => toggleSort('command')}>
-            COMMAND {sortBy === 'command' ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+          <th class="sortable col-cmd" aria-sort={sortBy === 'command' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} onclick={() => toggleSort('command')}>
+            COMMAND {@render sortMark('command')}
           </th>
           <th class="col-action"></th>
         </tr>

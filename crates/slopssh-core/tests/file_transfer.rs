@@ -587,6 +587,52 @@ async fn runs_at_most_two_transfers_per_host() {
 }
 
 #[tokio::test]
+async fn a_changed_limit_decides_what_starts_next() {
+    let harness = Harness::new();
+    let running = || async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let progress = harness.engine.list_progress().await;
+        progress.iter().filter(|p| p.status == Running).count()
+    };
+    let queue = |batch: &'static str| {
+        let harness = &harness;
+        async move {
+            let names: Vec<String> = (0..4).map(|index| format!("{batch}{index}")).collect();
+            for name in &names {
+                harness.local.write(name, b"data");
+                harness.upload(name, name, Prompt).await;
+            }
+            names
+        }
+    };
+
+    let gate = harness.server.gate(Op::Write, 0);
+    let first = queue("first").await;
+    gate.wait().await;
+    assert_eq!(running().await, 2);
+    harness.engine.set_per_host(3);
+    assert_eq!(running().await, 3);
+    // Lowering leaves what runs alone and applies from then on.
+    harness.engine.set_per_host(1);
+    assert_eq!(running().await, 3);
+    gate.release();
+    for name in &first {
+        assert_eq!(harness.finished(name).await.status, Committed);
+    }
+
+    let gate = harness.server.gate(Op::Write, 0);
+    let second = queue("second").await;
+    gate.wait().await;
+    assert_eq!(running().await, 1);
+    // Out of range values are bounded, so the queue can never stall.
+    harness.engine.set_per_host(0);
+    gate.release();
+    for name in &second {
+        assert_eq!(harness.finished(name).await.status, Committed);
+    }
+}
+
+#[tokio::test]
 async fn folders_and_missing_sources_fail_without_creating_anything() {
     let harness = Harness::new();
     std::fs::create_dir(harness.local.path("folder")).unwrap();

@@ -83,6 +83,12 @@ test('Escape cancels a challenge without sending what was typed', async ({ page 
 test('a connection that hangs can be cancelled', async ({ page }) => {
   await page.goto('/?connect=hang')
   await page.getByRole('button', { name: /Test host/ }).first().click()
+  // The pane and the status bar already offer Cancel, so nothing floats over them.
+  await expect(page.locator('.terminal-panel.active').getByRole('button', { name: 'Cancel' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Cancel connection' })).toHaveCount(0)
+
+  // With a local shell in front the attempt has no visible pane.
+  await page.getByRole('button', { name: 'Local shell', exact: true }).click()
   await expect(page.getByText('Connecting to Test host…')).toBeVisible()
   await page.getByRole('button', { name: 'Cancel connection' }).click()
   await expect(page.getByText('SSH connection cancelled')).toBeVisible()

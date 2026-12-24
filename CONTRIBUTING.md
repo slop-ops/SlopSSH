@@ -1,6 +1,6 @@
 # Working on SlopSSH
 
-Follow the [setup instructions](README.md) and pick a reproducible scenario from [PLAN.md](PLAN.md). Record the commit, OS, install method, shell or SSH server, keyboard layout, display scale and expected versus observed behavior. Keep credentials, private hosts, command output and identifying paths out of public reports. Report sensitive issues privately to maintainers.
+Follow the [setup instructions](docs/setup.md) and pick a reproducible scenario from [PLAN.md](PLAN.md). Record the commit, OS, install method, shell or SSH server, keyboard layout, display scale and expected versus observed behavior. Keep credentials, private hosts, command output and identifying paths out of public reports. Report sensitive issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## Where changes belong
 

@@ -7,6 +7,7 @@
   import { commandItems, type MenuRow } from '$lib/commands/menu-items'
   import { dispatch } from '$lib/commands/registry'
   import { closeBuffer, dirtyBuffers } from '$lib/stores/editors.svelte'
+  import { showToast } from '$lib/stores/toast.svelte'
   import { baseName } from '$lib/files/paths'
   import { t } from '$lib/utils/i18n'
   import type { SessionFolder, SessionInfo } from '$lib/types'
@@ -21,6 +22,7 @@
     collapsed,
     onExpand,
     onNewSession,
+    onEdit,
     onImport,
     onDisconnect,
     onNavigate,
@@ -31,6 +33,8 @@
     onExpand: () => void
     onNewSession: (folderId?: string) => void
     onImport: () => void
+    /** `folderId` is where the host is now. */
+    onEdit: (session: SessionInfo, folderId: string | null) => void
     onDisconnect: (profileId: string) => void
     /** A destination was chosen, even if it was already showing. */
     onNavigate: () => void
@@ -101,6 +105,14 @@
     })
   }
 
+  function folderOf(folder: SessionFolder, hostId: string, id: string | null = null): string | null | undefined {
+    if ((folder.items ?? []).some((host) => host.id === hostId)) return id
+    for (const sub of folder.folders ?? []) {
+      const found = folderOf(sub, hostId, sub.id)
+      if (found !== undefined) return found
+    }
+  }
+
   async function run(action: () => Promise<unknown>) {
     error = ''
     try {
@@ -130,7 +142,10 @@
     deleting = null
     if (!host) return
     if (['connected', 'connecting'].includes(workspace.statusOf(host.id))) await workspace.disconnect(host.id)
-    await run(() => api.deleteSession(host.id))
+    await run(async () => {
+      const warning = await api.deleteSession(host.id)
+      if (warning) showToast(warning, 'warning')
+    })
     if (!profiles.find(host.id)) closeBuffer(host.id)
   }
 
@@ -164,6 +179,7 @@
           : status === 'connecting'
             ? { label: t('shell.actions.cancel'), action: 'cancel' }
             : { label: t(status === 'lost' ? 'shell.actions.reconnect' : 'shell.actions.connect'), action: 'open' },
+        { label: t('sessionForm.edit'), action: 'edit' },
         { label: t('shell.rail.forget'), action: 'forget' },
         { label: '', separator: true },
         { label: t('shell.rail.moveTo', { folder: t('sidebar.rootLevel') }), action: 'move:' },
@@ -179,6 +195,7 @@
         else if (action === 'cancel') void workspace.cancelConnect(host.id)
         else if (action === 'forget') void run(() => api.credentialDelete(host.id))
         else if (action === 'delete') deleting = host
+        else if (action === 'edit') onEdit(host, (profiles.tree && folderOf(profiles.tree, host.id)) ?? null)
         else void move(host.id, action.slice('move:'.length) || undefined)
       },
     }

@@ -18,6 +18,18 @@ const session = (id: string, name: string) => ({
   id, name, host: 'target.invalid', port: 2222, username: 'deploy', auth_type: 'password',
 })
 
+const saved = {
+  ...session('test-host', 'Test host'),
+  private_key_path: null, proxy_type: 'none', proxy_host: null, proxy_port: null, proxy_user: null,
+  proxy_password_key: null, x11_forwarding: false, encoding: 'utf-8', start_directory: '/srv',
+  jump_hosts: [
+    JSON.stringify({ host: 'bastion.invalid', port: 22, username: 'ops', auth_type: 'password', password_key: 'jump-a', private_key_path: null }),
+    JSON.stringify({ host: 'inner.invalid', port: 22, username: 'ops', auth_type: 'keyboard_interactive', password_key: null, private_key_path: null }),
+  ],
+  // Stale, as after the host was moved between folders.
+  folder_id: null,
+}
+
 async function ask(attemptId: string, id: string, challenge: Record<string, unknown>) {
   const answers = new Promise<string[] | null>((resolve) => { answered = resolve })
   await emit(`ssh-connection-phase-${attemptId}`, 'awaiting_input')
@@ -53,7 +65,19 @@ mockIPC(async (command, args) => {
   routes.calls.push({ command, args: values })
   switch (command) {
     case 'list_sessions':
-      return { id: 'root', name: 'Root', folders: [], items: [session('test-host', 'Test host')] }
+      return {
+        id: 'root',
+        name: 'Root',
+        items: [],
+        folders: [{ id: 'prod', name: 'Production', folders: [], items: [saved] }],
+      }
+    case 'credential_exists':
+      return true
+    case 'create_session':
+      return 'new-host'
+    case 'update_session':
+    case 'credential_save':
+      return
     case 'ssh_connect': {
       const attemptId = values.attemptId as string
       if (routes.connect === 'hang') {
@@ -61,7 +85,10 @@ mockIPC(async (command, args) => {
         await emit(`ssh-connection-phase-${attemptId}`, 'cancelled')
         throw 'SSH connection cancelled'
       }
-      if (routes.connect === 'challenge' && !(await challenge(attemptId))) {
+      const proxy = routes.connect === 'proxy' && !(await ask(attemptId, 'proxy', {
+        kind: 'proxy_password', host: 'proxy.invalid', port: 1080, username: 'relay', prompts: [{ text: '', echo: false }],
+      }))
+      if (proxy || (routes.connect === 'challenge' && !(await challenge(attemptId)))) {
         await emit(`ssh-connection-phase-${attemptId}`, 'cancelled')
         throw 'Sign-in to deploy@target.invalid:2222 was cancelled'
       }

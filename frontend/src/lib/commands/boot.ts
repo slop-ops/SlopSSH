@@ -1,12 +1,14 @@
 // Applies the persisted settings the terminals and key handling need at startup.
 
 import * as api from '$lib/api/invoke'
+import { filePrefs } from '$lib/files/prefs.svelte'
 import { getTerminalSettings, setTerminalSettings } from '$lib/stores/theme.svelte'
 import { applyOverrides } from '$lib/utils/shortcuts'
 import type { Settings } from '$lib/types'
 import { commandUi } from './ui.svelte'
 
 export function applyInputSettings(settings: Partial<Settings>) {
+  filePrefs.showHidden = settings.show_hidden_files ?? filePrefs.showHidden
   applyOverrides(settings.keyboard_shortcuts)
   commandUi.bindingsChanged()
   const current = getTerminalSettings()

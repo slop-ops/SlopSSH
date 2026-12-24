@@ -1,51 +1,105 @@
+use std::path::{Path, PathBuf};
+
+use slopssh_core::session::folder::SessionFolder;
+use slopssh_core::session::import::{ImportChoice, ImportPreview, SshConfigImporter};
+use slopssh_core::session::portable;
+use slopssh_core::snippets::SnippetManager;
 use tauri::State;
 
 use crate::AppState;
 
-#[tauri::command]
-pub async fn import_ssh_config(path: Option<String>) -> Result<serde_json::Value, String> {
-    tracing::debug!(path = ?path, "import_ssh_config");
-    let hosts = if let Some(ref p) = path {
-        slopssh_core::session::import::SshConfigImporter::parse_file(std::path::Path::new(p))
-            .map_err(|e| e.to_string())?
-    } else {
-        slopssh_core::session::import::SshConfigImporter::parse_default()
-            .map_err(|e| e.to_string())?
-    };
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportSource {
+    SshConfig,
+    Export,
+}
 
-    let sessions: Vec<serde_json::Value> = hosts
-        .iter()
-        .filter_map(|h| {
-            slopssh_core::session::import::SshConfigImporter::to_session_info(h)
-                .and_then(|info| serde_json::to_value(&info).ok())
-        })
-        .collect();
+fn home_path(path: &str) -> PathBuf {
+    slopssh_core::ssh::auth::expand_home(Path::new(path))
+}
 
-    Ok(serde_json::Value::Array(sessions))
+/// Reads the input away from the async threads. Nothing is written.
+async fn read_import(
+    source: ImportSource,
+    path: Option<String>,
+    existing: SessionFolder,
+) -> Result<ImportPreview, String> {
+    let path = path.map(|path| path.trim().to_owned()).unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || match source {
+        ImportSource::SshConfig => {
+            let path = if path.is_empty() {
+                SshConfigImporter::default_path()?
+            } else {
+                home_path(&path)
+            };
+            SshConfigImporter::preview(&path, &existing)
+        }
+        ImportSource::Export => portable::preview(&home_path(&path), &existing),
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn import_ssh_config_to_folder(
+pub async fn import_preview(
     state: State<'_, AppState>,
+    source: ImportSource,
     path: Option<String>,
-) -> Result<String, String> {
-    tracing::debug!(path = ?path, "import_ssh_config_to_folder");
-    let hosts = if let Some(ref p) = path {
-        slopssh_core::session::import::SshConfigImporter::parse_file(std::path::Path::new(p))
-            .map_err(|e| e.to_string())?
-    } else {
-        slopssh_core::session::import::SshConfigImporter::parse_default()
-            .map_err(|e| e.to_string())?
+) -> Result<ImportPreview, String> {
+    let existing = state.session_store.lock().await.root().clone();
+    read_import(source, path, existing).await
+}
+
+/// Saves the chosen entries of a preview. Returns how many sessions were added.
+#[tauri::command]
+pub async fn import_apply(
+    state: State<'_, AppState>,
+    source: ImportSource,
+    path: Option<String>,
+    digest: String,
+    choices: Vec<ImportChoice>,
+) -> Result<usize, String> {
+    let existing = state.session_store.lock().await.root().clone();
+    let preview = read_import(source, path, existing).await?;
+    if preview.digest != digest {
+        return Err("The file changed since the preview. Preview it again".into());
+    }
+    let added = {
+        let mut session_store = state.session_store.lock().await;
+        let mut root = session_store.root().clone();
+        let added = preview.apply(&mut root, &choices)?;
+        let previous = std::mem::replace(session_store.root_mut(), root);
+        if let Err(error) = session_store.save() {
+            *session_store.root_mut() = previous;
+            return Err(error.to_string());
+        }
+        added
     };
+    if !preview.snippets.is_empty() {
+        let mut snippets = SnippetManager::load().map_err(|e| e.to_string())?;
+        if portable::merge_snippets(&mut snippets, &preview.snippets) > 0 {
+            SnippetManager::save(&snippets).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(added)
+}
 
-    let folder = slopssh_core::session::import::SshConfigImporter::import_to_folder(&hosts);
-    let folder_id = folder.id.clone();
-
-    let mut session_store = state.session_store.lock().await;
-    session_store.add_folder(None, folder);
-    session_store.save().map_err(|e| e.to_string())?;
-
-    Ok(folder_id)
+/// Writes sessions, folders and snippets without any secret to a new file.
+/// Returns the number of sessions.
+#[tauri::command]
+pub async fn export_sessions(state: State<'_, AppState>, path: String) -> Result<usize, String> {
+    let root = state.session_store.lock().await.root().clone();
+    let path = home_path(path.trim());
+    if !path.is_absolute() {
+        return Err("Enter a full path, or one starting with ~/".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let snippets = SnippetManager::load().map_err(|e| e.to_string())?;
+        portable::export(&path, &root, &snippets)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

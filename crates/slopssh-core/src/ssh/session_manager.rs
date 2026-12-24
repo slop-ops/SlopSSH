@@ -306,75 +306,14 @@ impl SessionManager {
         jump_credentials: &HashMap<String, String>,
     ) -> Result<(ConnectResult, EstablishedSession), SshError> {
         let id = session_info.id.clone();
-        let remote_forwards: RemoteForwardMap = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
-
-        #[cfg(unix)]
-        let x11_display = if session_info.x11_forwarding {
-            super::x11::X11Display::from_env().map(Arc::new)
-        } else {
-            None
-        };
-
-        if options.proxy.is_some() && !session_info.jump_hosts.is_empty() {
-            return Err(SshError::ProxyError(
-                "Combining a proxy and jump hosts is not supported".into(),
-            ));
-        }
-        if options.proxy.is_none() && session_info.proxy_type != crate::session::ProxyType::None {
-            return Err(SshError::ProxyError(
-                "The configured proxy was not resolved".into(),
-            ));
-        }
-
-        let connection = if !session_info.jump_hosts.is_empty() {
-            let jump_hosts: Vec<super::jump_host::JumpHost> = session_info
-                .jump_hosts
-                .iter()
-                .map(|jump| {
-                    serde_json::from_str(jump).map_err(|error| {
-                        SshError::Other(format!("Invalid jump host configuration: {error}"))
-                    })
-                })
-                .collect::<Result<_, _>>()?;
-
-            let tunnel = super::jump_host::JumpHostTunnel::connect_via_jumps(
-                &session_info,
-                &auth_method,
-                &jump_hosts,
-                jump_credentials,
-                &options,
-            )
-            .await?;
-
-            SshConnection {
-                handle: Some(Arc::new(tunnel.target)),
-                jump_handles: tunnel.hops,
-                session_info,
-                connected: true,
-                closed: tunnel.closed,
-                remote_forwards: remote_forwards.clone(),
-                #[cfg(unix)]
-                x11_display: x11_display.clone(),
-                host_key_check: tunnel.key_check,
-            }
-        } else if let Some(proxy) = options.proxy.clone() {
-            SshConnection::connect_via_proxy(
-                session_info,
-                auth_method,
-                proxy,
-                options,
-                remote_forwards.clone(),
-            )
-            .await?
-        } else {
-            SshConnection::connect_with_options(
-                session_info,
-                auth_method,
-                options,
-                remote_forwards.clone(),
-            )
-            .await?
-        };
+        let connection = SshConnection::connect_route(
+            session_info,
+            auth_method,
+            options,
+            jump_credentials,
+            RemoteForwardMap::default(),
+        )
+        .await?;
 
         let check_result = {
             let guard = connection.host_key_check.lock().await;

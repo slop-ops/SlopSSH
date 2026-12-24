@@ -1,11 +1,13 @@
 use base64::Engine;
+use slopssh_core::session::AuthType;
+use slopssh_core::ssh::auth::AuthMethod;
 use slopssh_core::ssh::connection::{ConnectionPhase, ConnectionProgress, SshError};
 use slopssh_core::ssh::session_manager::EstablishedSession;
 use slopssh_core::terminal::TerminalExit;
 use tauri::{Emitter, Manager, State};
 
 use crate::AppState;
-use crate::host_key_prompts::ConnectionAttempt;
+use crate::host_key_prompts::{AuthAnswer, ConnectionAttempt};
 use crate::state::close_sftp;
 
 #[tauri::command]
@@ -68,7 +70,10 @@ impl From<String> for AttemptError {
 
 impl From<SshError> for AttemptError {
     fn from(error: SshError) -> Self {
-        let phase = if matches!(error, SshError::HostKeyRejected(_)) {
+        let phase = if matches!(
+            error,
+            SshError::HostKeyRejected(_) | SshError::AuthCancelled(_)
+        ) {
             ConnectionPhase::Cancelled
         } else {
             ConnectionPhase::Failed
@@ -92,7 +97,7 @@ async fn establish_session(
     tracing::info!(session_id = %session_id, "ssh_connect");
     let app = window.app_handle().clone();
 
-    let (mut attempt, prompt) =
+    let (mut attempt, prompt, auth_prompt) =
         state
             .host_key_prompts
             .start(window, session_id.clone(), attempt_id)?;
@@ -108,56 +113,49 @@ async fn establish_session(
     session_info
         .validate()
         .map_err(|e| format!("Invalid session: {}", e))?;
+    let saves_password = session_info.auth_type == AuthType::Password;
 
+    // Whatever is not saved is asked for while connecting.
     let auth = match session_info.auth_type {
-        slopssh_core::session::AuthType::Password => {
-            let p = if let Some(ref pw) = password {
-                pw.clone()
-            } else {
-                let store = state.credential_store.lock().await;
-                store
+        AuthType::Password => {
+            let saved = match password.clone() {
+                Some(password) => Some(password),
+                None => state
+                    .credential_store
+                    .lock()
+                    .await
                     .get_credential(&session_id, "password")
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "password_required".to_string())?
+                    .map_err(|e| e.to_string())?,
             };
-            slopssh_core::ssh::auth::AuthMethod::Password { password: p }
+            match saved {
+                Some(password) => AuthMethod::Password { password },
+                None => AuthMethod::AskPassword,
+            }
         }
-        slopssh_core::session::AuthType::PublicKey => {
+        AuthType::PublicKey => {
             let key_path = session_info.private_key_path.clone().ok_or_else(|| {
                 format!(
                     "No private key path configured for session '{}'",
                     session_id
                 )
             })?;
-            let passphrase = if let Some(ref pk) = session_info.passphrase_key {
-                let store = state.credential_store.lock().await;
-                store
-                    .get_credential(pk, "passphrase")
-                    .map_err(|e| e.to_string())?
-            } else {
-                let store = state.credential_store.lock().await;
-                store
-                    .get_credential(&session_id, "passphrase")
-                    .map_err(|e| e.to_string())?
-            };
-            slopssh_core::ssh::auth::AuthMethod::PublicKey {
+            let key = session_info
+                .passphrase_key
+                .as_deref()
+                .unwrap_or(&session_id);
+            let passphrase = state
+                .credential_store
+                .lock()
+                .await
+                .get_credential(key, "passphrase")
+                .map_err(|e| e.to_string())?;
+            AuthMethod::PublicKey {
                 key_path,
                 passphrase,
             }
         }
-        slopssh_core::session::AuthType::KeyboardInteractive => {
-            let p = if let Some(ref pw) = password {
-                pw.clone()
-            } else {
-                let store = state.credential_store.lock().await;
-                store
-                    .get_credential(&session_id, "password")
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "password_required".to_string())?
-            };
-            slopssh_core::ssh::auth::AuthMethod::KeyboardInteractive { responses: vec![p] }
-        }
-        slopssh_core::session::AuthType::None => slopssh_core::ssh::auth::AuthMethod::None,
+        AuthType::KeyboardInteractive => AuthMethod::KeyboardInteractive,
+        AuthType::None => AuthMethod::None,
     };
 
     let proxy = resolve_proxy(state, &session_info).await?;
@@ -169,6 +167,7 @@ async fn establish_session(
             enable_compression: settings.enable_compression,
             connection_timeout_secs: settings.connection_timeout_secs,
             host_key_prompt: Some(prompt),
+            auth_prompt: Some(auth_prompt),
             progress: Some(progress),
             proxy,
             ..Default::default()
@@ -187,11 +186,13 @@ async fn establish_session(
     };
     install_session(&app, state, &session_id, &attempt, session).await?;
 
-    if save_password.unwrap_or(false)
-        && let Some(ref pw) = password
-    {
+    let supplied = password.filter(|_| save_password.unwrap_or(false));
+    if saves_password && let Some(password) = attempt.password_to_save(supplied) {
         let store = state.credential_store.lock().await;
-        if store.save_credential(&session_id, "password", pw).is_err() {
+        if store
+            .save_credential(&session_id, "password", &password)
+            .is_err()
+        {
             tracing::warn!(session_id = %session_id, "Failed to save password to credential store");
         }
     }
@@ -291,6 +292,25 @@ pub fn decide_host_key(
     state.host_key_prompts.decide(id, decision)
 }
 
+/// Answers one authentication challenge; no `answers` cancels the login.
+#[tauri::command]
+pub fn answer_auth_challenge(
+    state: State<'_, AppState>,
+    id: uuid::Uuid,
+    answers: Option<Vec<String>>,
+    save: bool,
+) -> Result<(), String> {
+    state
+        .host_key_prompts
+        .answer(id, answers.map(|answers| AuthAnswer { answers, save }))
+}
+
+/// Cancels a pending connection attempt. A live connection is left alone.
+#[tauri::command]
+pub fn ssh_cancel_connect(state: State<'_, AppState>, session_id: String) {
+    state.host_key_prompts.cancel_session(&session_id);
+}
+
 #[tauri::command]
 pub async fn ssh_disconnect(
     app: tauri::AppHandle,
@@ -309,6 +329,12 @@ pub async fn ssh_disconnect(
     if let Some(session) = session {
         state.retire(&session_id, session, sftp).await;
     }
+    // The user ended the session, so its forwards are not kept as lost.
+    state
+        .port_forward_manager
+        .lock()
+        .await
+        .end_session(&session_id, generation);
     if generation > 0 {
         emit_session_state(&app, &session_id, SessionState::Closed, generation);
     }

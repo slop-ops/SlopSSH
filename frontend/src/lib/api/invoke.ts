@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { listenAuthPrompts } from '$lib/api/routes'
+import { addAttempt, removeAttempt } from '$lib/stores/connection-attempts.svelte'
 import { addHostKeyPrompt, clearHostKeyPrompts, type HostKeyPrompt } from '$lib/stores/host-key.svelte'
 import type {
   Settings,
@@ -67,7 +69,10 @@ export async function sshConnect(
     })
   })
   let unlistenPhase: (() => void) | undefined
+  let unlistenAuth: (() => void) | undefined
   try {
+    unlistenAuth = await listenAuthPrompts(attemptId)
+    addAttempt(attemptId, sessionId)
     if (onPhase) {
       unlistenPhase = await listen<ConnectionPhase>(`ssh-connection-phase-${attemptId}`, ({ payload }) => { if (active) onPhase(payload) })
     }
@@ -76,6 +81,8 @@ export async function sshConnect(
     active = false
     unlistenPhase?.()
     unlisten()
+    unlistenAuth?.()
+    removeAttempt(attemptId)
     clearHostKeyPrompts(attemptId)
   }
 }
@@ -205,40 +212,6 @@ export async function deployPublicKey(
 
 export async function readPublicKey(path: string): Promise<string> {
   return invoke<string>('read_public_key', { path })
-}
-
-export async function portForwardStart(
-  sessionId: string,
-  bindHost: string,
-  bindPort: number,
-  targetHost: string,
-  targetPort: number,
-  direction: 'local' | 'remote',
-): Promise<string> {
-  return invoke<string>('port_forward_start', {
-    sessionId,
-    bindHost,
-    bindPort,
-    targetHost,
-    targetPort,
-    direction,
-  })
-}
-
-export async function portForwardStop(forwardId: string): Promise<void> {
-  return invoke('port_forward_stop', { forwardId })
-}
-
-export async function portForwardList(): Promise<string[]> {
-  return invoke('port_forward_list')
-}
-
-export async function importSshConfig(path?: string): Promise<Partial<SessionInfo>[]> {
-  return invoke('import_ssh_config', { path: path ?? null })
-}
-
-export async function importSshConfigToFolder(path?: string): Promise<string> {
-  return invoke<string>('import_ssh_config_to_folder', { path: path ?? null })
 }
 
 export async function credentialSave(

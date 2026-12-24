@@ -24,6 +24,11 @@
   let formDescription = $state('')
   let error = $state('')
 
+  /** Lines shown in the list; the confirmation before sending shows them all. */
+  const PREVIEW_LINES = 4
+  const lines = (command: string) => command.split(/\r\n?|\n/)
+  const preview = (command: string) => lines(command).slice(0, PREVIEW_LINES).join('\n')
+
   $effect(() => {
     loadSnippets()
   })
@@ -142,7 +147,10 @@
       <li class="snippet-item">
         <button type="button" class="snippet-info" onclick={() => onSend(snippet.command)}>
           <span class="snippet-name" id="snippet-{snippet.id}">{snippet.name}</span>
-          <span class="snippet-cmd">{snippet.command}</span>
+          <span class="snippet-cmd">{preview(snippet.command)}</span>
+          {#if lines(snippet.command).length > PREVIEW_LINES}
+            <span class="more">{t('shell.snippets.moreLines', { count: String(lines(snippet.command).length - PREVIEW_LINES) })}</span>
+          {/if}
         </button>
         <button type="button" class="icon-button" onclick={() => editSnippet(snippet)} aria-label={t('shell.snippets.edit')} aria-describedby="snippet-{snippet.id}" title={t('shell.snippets.edit')}>
           <Icon name="edit" size={12} />
@@ -272,9 +280,14 @@
   .snippet-cmd {
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: pre;
     color: var(--text-secondary);
     font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+  }
+
+  .more {
+    color: var(--text-secondary);
     font-size: var(--font-size-xs);
   }
 

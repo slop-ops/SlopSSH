@@ -10,7 +10,7 @@ use super::paths;
 pub struct Settings {
     /// UI language code (e.g. `"en"`, `"de"`).
     pub language: String,
-    /// Theme name (`"dark"` or `"light"`).
+    /// Theme name, one of the ids the settings dialog offers.
     pub theme: String,
     /// Terminal font family.
     pub font_family: String,
@@ -25,7 +25,8 @@ pub struct Settings {
     pub local_shell: crate::local_terminal::profile::ShellProfile,
     /// Whether to show hidden files in the file browser.
     pub show_hidden_files: bool,
-    /// Default editor command for remote file editing.
+    /// Not used. The editor fields and the two confirmation flags below are kept
+    /// so that `settings.toml` stays readable by 0.5.2.
     pub default_edit_command: String,
     /// External editor binary path (overrides `default_edit_command` when set).
     pub external_editor: String,
@@ -33,7 +34,7 @@ pub struct Settings {
     pub confirm_before_delete: bool,
     /// Whether to prompt before overwriting files.
     pub confirm_before_overwrite: bool,
-    /// Number of parallel connections for file transfers.
+    /// File transfers that may run at the same time against one host.
     pub transfer_parallel_count: u32,
     /// SSH connection timeout in seconds.
     pub connection_timeout_secs: u64,
@@ -106,7 +107,16 @@ impl Settings {
             self.log_level = "info".to_string();
         }
 
-        let valid_themes = ["dark", "light"];
+        let valid_themes = [
+            "dark",
+            "light",
+            "tokyo-night",
+            "catppuccin-mocha",
+            "jetbrains-dark",
+            "one-dark",
+            "github-light",
+            "custom",
+        ];
         if !valid_themes.contains(&self.theme.as_str()) {
             self.theme = "dark".to_string();
         }
@@ -169,6 +179,18 @@ mod tests {
         assert_eq!(settings.connection_timeout_secs, 30);
         assert_eq!(settings.keep_alive_interval_secs, 60);
         assert!(!settings.enable_compression);
+    }
+
+    #[test]
+    fn every_offered_theme_survives_validation() {
+        for theme in ["tokyo-night", "one-dark", "github-light", "custom"] {
+            let mut settings = Settings {
+                theme: theme.into(),
+                ..Default::default()
+            };
+            settings.validate();
+            assert_eq!(settings.theme, theme);
+        }
     }
 
     #[test]

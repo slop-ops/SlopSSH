@@ -5,7 +5,7 @@ export interface AuthChallenge {
   port: number
   hop: number | null
   username: string
-  kind: 'password' | 'passphrase' | 'keyboard_interactive'
+  kind: 'password' | 'passphrase' | 'keyboard_interactive' | 'proxy_password'
   name: string
   instructions: string
   prompts: { text: string; echo: boolean }[]

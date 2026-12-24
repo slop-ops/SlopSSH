@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use super::commit::{self, Staged};
 use super::endpoint::{Endpoint, Kind, Local, Meta, Result, missing};
@@ -20,6 +20,8 @@ use super::sftp::{Connector, REQUEST_TIMEOUT, Remote};
 
 /// Transfers that may run at the same time against one host.
 pub const DEFAULT_PER_HOST: usize = 2;
+/// The most the limit can be raised to.
+pub const MAX_PER_HOST: usize = 16;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Receives every change; compare `seq` to discard late deliveries.
@@ -70,10 +72,42 @@ fn remove_temporary(path: &std::path::Path) {
 struct Shared {
     /// In submission order. Never held across an await.
     jobs: Mutex<Vec<Job>>,
-    slots: Mutex<HashMap<String, Arc<Semaphore>>>,
-    per_host: usize,
+    slots: Mutex<Slots>,
     journal: Arc<Journal>,
     timeout: Duration,
+}
+
+/// The per-host limit. One semaphore per host keeps the queue in order when the
+/// limit changes.
+struct Slots {
+    per_host: usize,
+    hosts: HashMap<String, HostSlots>,
+}
+
+struct HostSlots {
+    free: Arc<Semaphore>,
+    /// Permits in use that must not be handed out again after a lower limit.
+    surplus: usize,
+}
+
+/// A place in a host's queue, given back when dropped.
+struct Slot<'a> {
+    shared: &'a Shared,
+    host: String,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut slots = lock(&self.shared.slots);
+        if let Some(host) = slots.hosts.get_mut(&self.host)
+            && host.surplus > 0
+            && let Some(permit) = self.permit.take()
+        {
+            host.surplus -= 1;
+            permit.forget();
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -230,17 +264,30 @@ async fn run(shared: &Shared, id: &str, attempt: u32) -> Result<String> {
             job.snapshot,
         )
     };
-    let slots = lock(&shared.slots)
-        .entry(host.clone())
-        .or_insert_with(|| Arc::new(Semaphore::new(shared.per_host)))
-        .clone();
-    let _slot = cancellable(&mut cancel, async {
+    let free = {
+        let mut slots = lock(&shared.slots);
+        let per_host = slots.per_host;
         slots
-            .acquire_owned()
+            .hosts
+            .entry(host.clone())
+            .or_insert_with(|| HostSlots {
+                free: Arc::new(Semaphore::new(per_host)),
+                surplus: 0,
+            })
+            .free
+            .clone()
+    };
+    let permit = cancellable(&mut cancel, async {
+        free.acquire_owned()
             .await
             .map_err(|error| TransferError::other(error.to_string()))
     })
     .await?;
+    let _slot = Slot {
+        shared,
+        host: host.clone(),
+        permit: Some(permit),
+    };
     shared.update(id, attempt, |progress| {
         if progress.status == TransferStatus::Queued {
             progress.status = TransferStatus::Running;
@@ -352,11 +399,32 @@ impl TransferEngine {
         Self {
             shared: Arc::new(Shared {
                 jobs: Mutex::default(),
-                slots: Mutex::default(),
-                per_host: per_host.max(1),
+                slots: Mutex::new(Slots {
+                    per_host: per_host.clamp(1, MAX_PER_HOST),
+                    hosts: HashMap::new(),
+                }),
                 journal,
                 timeout,
             }),
+        }
+    }
+
+    /// Changes how many transfers may run at once against one host. Running
+    /// transfers carry on; the new limit decides what starts next.
+    pub fn set_per_host(&self, per_host: usize) {
+        let per_host = per_host.clamp(1, MAX_PER_HOST);
+        let mut slots = lock(&self.shared.slots);
+        let previous = std::mem::replace(&mut slots.per_host, per_host);
+        for host in slots.hosts.values_mut() {
+            if per_host > previous {
+                let added = per_host - previous;
+                let repaid = added.min(host.surplus);
+                host.surplus -= repaid;
+                host.free.add_permits(added - repaid);
+            } else {
+                let removed = previous - per_host;
+                host.surplus += removed - host.free.forget_permits(removed);
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
   import { onDestroy, untrack } from 'svelte'
   import { signalRemoteProcess, toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
@@ -143,7 +144,7 @@
     </div>
 
     <div class="search-wrap">
-      <span class="search-icon">🔍</span>
+      <span class="search-icon"><Icon name="search" size={12} /></span>
       <input
         type="text"
         bind:value={filter}
@@ -151,7 +152,7 @@
         class="search-input"
       />
       {#if filter}
-        <button class="clear-btn" onclick={() => (filter = '')}>✕</button>
+        <button class="clear-btn" onclick={() => (filter = '')}><Icon name="close" size={12} /></button>
       {/if}
     </div>
 
@@ -172,9 +173,9 @@
       title="Refresh listening ports"
     >
       {#if snapshot.loading}
-        <span class="spin">↻</span>
+        <span class="spin"><Icon name="refresh" size={12} /></span>
       {:else}
-        <span>↻</span> Refresh
+        <Icon name="refresh" size={12} /> Refresh
       {/if}
     </button>
 
@@ -185,8 +186,8 @@
 
   {#if snapshot.error}
     <div class="error-banner" role="alert">
-      <span>⚠️ {snapshot.error}</span>
-      <button class="dismiss-btn" onclick={() => (snapshot.error = '')} aria-label={t('remoteTools.dismiss')}>✕</button>
+      <span><Icon name="alert" size={12} /> {snapshot.error}</span>
+      <button class="dismiss-btn" onclick={() => (snapshot.error = '')} aria-label={t('remoteTools.dismiss')}><Icon name="close" size={12} /></button>
     </div>
   {/if}
 

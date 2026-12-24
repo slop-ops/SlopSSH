@@ -43,16 +43,16 @@ tested.
   certificates are not supported, and no setting offers them.
 - Default key files such as `~/.ssh/id_ed25519` are not tried. A session uses
   the key file it names.
-- Keyboard-interactive answers are never saved. "Save password" is offered only
-  for the destination's password.
+- Keyboard-interactive answers are never saved. While connecting, "Save
+  password" is offered only for the destination's and the proxy's password. The
+  session editor can also save key passphrases and jump host passwords.
 
 ### Proxies and jump hosts
 
-- There is no editor for proxy or jump host settings. Jump hosts come from an
-  SSH config or export import; proxies from an export import or by editing
-  `sessions.json`.
-- A proxy that needs a password requires that password in the credential store,
-  and the interface cannot put it there.
+- The session editor sets a proxy or up to eight jump hosts, not both.
+- A missing proxy password is asked for while connecting. The editor and this
+  prompt were checked in the browser and with unit tests, not in an installed
+  package.
 - A DNS lookup that is cancelled or times out is abandoned, but the system
   resolver call behind it finishes in the background.
 

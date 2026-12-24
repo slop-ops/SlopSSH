@@ -12,12 +12,15 @@
   import SnippetPanel from '../terminal/SnippetPanel.svelte'
   import PaneMenu from '../workspace/PaneMenu.svelte'
   import SessionDialogs from './SessionDialogs.svelte'
+  import ConnectionAttempts from '../session/ConnectionAttempts.svelte'
+  import { leaves } from '$lib/workspace/tree'
   import ConfirmDialog from '../common/ConfirmDialog.svelte'
   import AboutDialog from '../common/AboutDialog.svelte'
   import QuitDialog from '../common/QuitDialog.svelte'
   import Toast from '../common/Toast.svelte'
   import SettingsDialog from '../settings/SettingsDialog.svelte'
   import * as api from '$lib/api/invoke'
+  import type { SessionInfo } from '$lib/types'
   import { quitAnswer, quitConfirm } from '$lib/api/app'
   import { portForwardList, sshCancelConnect } from '$lib/api/routes'
   import { onSessionState } from '$lib/api/tools'
@@ -80,11 +83,25 @@
   let snippetsOpen = $state(false)
   let showSettings = $state(false)
   let about = $state.raw<{ check: boolean } | null>(null)
-  let newSession = $state.raw<{ folderId: string | null } | null>(null)
+  let newSession = $state.raw<{ folderId: string | null; session?: SessionInfo } | null>(null)
   let showImport = $state(false)
   let disconnecting = $state.raw<{ id: string; panes: number; forwards: number } | null>(null)
   let paneMenu = $state<PaneMenu>()
 
+  /** Hosts for which a Cancel is already on screen: in a pane or the status bar. */
+  let cancelShown = $derived.by(() => {
+    const host = workspace.view === 'terminal' ? focused?.profileId : workspace.viewHost()
+    const shown = new Set(host ? [host] : [])
+    const tab = store.activeTab
+    if (workspace.view !== 'terminal' || !tab) return shown
+    for (const leaf of leaves(tab.root)) {
+      if (!leaf.profileId || (tab.zoomedLeafId && tab.zoomedLeafId !== leaf.id)) continue
+      const { channelId, state } = store.runtimeOf(leaf.id)
+      const offers = channelId ? state === 'lost' || state === 'offline' : workspace.isWanted(leaf.id)
+      if (offers) shown.add(leaf.profileId)
+    }
+    return shown
+  })
   let railShown = $derived(narrow.current ? overlayOpen : !collapsed)
   let focused = $derived(workspace.focusedLeaf())
   let connectedCount = $derived(
@@ -196,6 +213,7 @@
         collapsed={!narrow.current && collapsed}
         onExpand={() => (collapsed = false)}
         onNewSession={(folderId) => (newSession = { folderId: folderId ?? null })}
+        onEdit={(session, folderId) => (newSession = { folderId, session })}
         onImport={() => (showImport = true)}
         onDisconnect={requestDisconnect}
         onNavigate={() => (overlayOpen = false)}
@@ -285,6 +303,8 @@
     onquit={() => void quit.proceed()}
   />
 {/if}
+
+<ConnectionAttempts covered={cancelShown} />
 
 <Toast />
 

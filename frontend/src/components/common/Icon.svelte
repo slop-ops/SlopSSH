@@ -161,6 +161,27 @@
     <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2a2 2 0 0 0-1.7-.9H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
     <path d="M12 10v6" />
     <path d="M9 13h6" />
+  {:else if name === 'arrow-up'}
+    <path d="M12 19V5" />
+    <path d="m5 12 7-7 7 7" />
+  {:else if name === 'arrow-down'}
+    <path d="M12 5v14" />
+    <path d="m19 12-7 7-7-7" />
+  {:else if name === 'arrow-left'}
+    <path d="M19 12H5" />
+    <path d="m12 19-7-7 7-7" />
+  {:else if name === 'arrow-right'}
+    <path d="M5 12h14" />
+    <path d="m12 5 7 7-7 7" />
+  {:else if name === 'home'}
+    <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" />
+  {:else if name === 'drive'}
+    <rect width="20" height="10" x="2" y="7" rx="2" />
+    <path d="M6 12h.01" />
+    <path d="M10 12h.01" />
+  {:else if name === 'eye'}
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+    <circle cx="12" cy="12" r="3" />
   {:else if name === 'snippet'}
     <path d="m8 8-4 4 4 4" />
     <path d="m16 8 4 4-4 4" />

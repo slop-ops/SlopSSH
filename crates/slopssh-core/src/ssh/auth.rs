@@ -57,6 +57,8 @@ pub enum ChallengeKind {
     Password,
     Passphrase,
     KeyboardInteractive,
+    /// The password of the proxy; `host`, `port` and `username` are the proxy's.
+    ProxyPassword,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

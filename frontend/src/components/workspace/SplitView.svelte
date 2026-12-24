@@ -453,6 +453,10 @@
     background: var(--accent);
   }
 
+  .notice .btn {
+    flex: none;
+  }
+
   .notice {
     position: absolute;
     right: 8px;

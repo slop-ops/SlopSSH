@@ -1,0 +1,49 @@
+name: Bug report
+description: Something does not work as described. Not for security problems.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** For a security problem use **Security → Report a vulnerability** (see SECURITY.md) instead.
+        Remove passwords, keys, host names, IP addresses, user names, private paths and unrelated terminal output.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and install method
+      placeholder: Ubuntu 24.04, DEB
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server or local shell
+      placeholder: OpenSSH 9.6 on Linux (no host names)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Keyboard layout, display scale, redacted log lines or screenshots
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed secrets and identifying details, and this is not a security report.
+          required: true

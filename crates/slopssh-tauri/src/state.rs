@@ -49,6 +49,8 @@ pub struct AppState {
 impl AppState {
     pub fn new(settings: Settings, session_store: SessionStore) -> Self {
         let ssh_manager = SessionManager::new();
+        let transfer_engine = TransferEngine::new();
+        transfer_engine.set_per_host(settings.transfer_parallel_count as usize);
         Self {
             settings: Mutex::new(settings),
             session_store: Mutex::new(session_store),
@@ -58,7 +60,7 @@ impl AppState {
             shells: ssh_manager.shells(),
             ssh_manager: Mutex::new(ssh_manager),
             sftp_sessions: Mutex::new(HashMap::new()),
-            transfer_engine: Arc::new(TransferEngine::new()),
+            transfer_engine: Arc::new(transfer_engine),
             port_forward_manager: Mutex::new(PortForwardManager::new()),
             local_terminal: Arc::default(),
             plugin_manager: Mutex::new(PluginManager::new()),

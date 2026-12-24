@@ -45,6 +45,16 @@ describe('pasteText', () => {
     expect(shell.sent).toEqual(['paste:cd /\nls', 'send:\r'])
   })
 
+  it('previews a multiline snippet even when the paste warning is off', async () => {
+    const shell = target()
+    const confirm = vi.fn(async () => false)
+    expect(await pasteText(shell, 'cd /\nrm x', { warnMultiline: false, confirm, execute: true })).toBe(false)
+    expect(confirm).toHaveBeenCalledWith({ text: 'cd /\nrm x', label: 'prod — root@db1' })
+    expect(shell.sent).toEqual([])
+    await pasteText(shell, 'uptime', { warnMultiline: false, confirm, execute: true })
+    expect(shell.sent).toEqual(['paste:uptime', 'send:\r'])
+  })
+
   it('sends nothing when the shell ended while the dialog was open', async () => {
     const shell = target()
     const confirm = async () => {

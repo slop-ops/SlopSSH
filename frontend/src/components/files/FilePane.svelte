@@ -14,9 +14,11 @@
     parentPath,
     parseMode,
   } from '$lib/files/paths'
+  import { filePrefs } from '$lib/files/prefs.svelte'
   import { showToast } from '$lib/stores/toast.svelte'
   import type { FileItem } from '$lib/types'
   import { t } from '$lib/utils/i18n'
+  import Icon from '../common/Icon.svelte'
   import Modal from './Modal.svelte'
 
   let {
@@ -49,7 +51,8 @@
   let loading = $state(false)
   let error = $state('')
   let searchQuery = $state('')
-  let showHidden = $state(false)
+  /** Starts as saved in Settings; the button overrides it for this pane. */
+  let showHidden = $derived(filePrefs.showHidden)
   let selection = $state<string[]>([])
   let cursor = $state<string | null>(null)
   let anchor: string | null = null
@@ -429,18 +432,18 @@
     <div class="pane-title-badge">
       <span class="badge {mode}-badge">{local ? t('fileOps.local') : t('fileOps.remote')}</span>
       {#if title}
-        <span class="pane-title-text">{title}</span>
+        <span class="pane-title-text" {title}>{title}</span>
       {/if}
     </div>
 
     <div class="pane-nav-buttons">
-      <button type="button" class="nav-btn" onclick={goUp} title={t('files.goUp')} aria-label={t('files.goUp')}>&#x2191;</button>
-      <button type="button" class="nav-btn" onclick={goHome} title={t('fileOps.home')} aria-label={t('fileOps.home')}><span class="home-icon">&#x2302;</span></button>
+      <button type="button" class="nav-btn" onclick={goUp} title={t('files.goUp')} aria-label={t('files.goUp')}><Icon name="arrow-up" /></button>
+      <button type="button" class="nav-btn" onclick={goHome} title={t('fileOps.home')} aria-label={t('fileOps.home')}><Icon name="home" /></button>
       <button type="button" class="nav-btn" onclick={() => loadDir(crumbs(currentPath, local)[0]?.path ?? '/')} title={t('fileOps.root')} aria-label={t('fileOps.root')}>/</button>
 
       {#if local && drives.length > 0}
         <div class="drives-dropdown-container">
-          <button type="button" class="nav-btn drives-btn" aria-expanded={showDrivesDropdown} onclick={() => (showDrivesDropdown = !showDrivesDropdown)} title={t('fileOps.drives')} aria-label={t('fileOps.drives')}>&#128190;</button>
+          <button type="button" class="nav-btn drives-btn" aria-expanded={showDrivesDropdown} onclick={() => (showDrivesDropdown = !showDrivesDropdown)} title={t('fileOps.drives')} aria-label={t('fileOps.drives')}><Icon name="drive" /></button>
           {#if showDrivesDropdown}
             <div class="drives-menu">
               {#each drives as drive}
@@ -451,11 +454,11 @@
         </div>
       {/if}
 
-      <button type="button" class="nav-btn" onclick={refresh} title={t('files.refresh')} aria-label={t('files.refresh')}>&#x21BB;</button>
-      <button type="button" class="nav-btn" class:active={showHidden} aria-pressed={showHidden} onclick={() => (showHidden = !showHidden)} title={t('fileOps.hidden')} aria-label={t('fileOps.hidden')}>.*</button>
-      <button type="button" class="nav-btn" onclick={startNewFolder} title={t('files.newFolder')} aria-label={t('files.newFolder')}>&#128193;+</button>
+      <button type="button" class="nav-btn" onclick={refresh} title={t('files.refresh')} aria-label={t('files.refresh')}><Icon name="refresh" /></button>
+      <button type="button" class="nav-btn" class:active={showHidden} aria-pressed={showHidden} onclick={() => (showHidden = !showHidden)} title={t('fileOps.hidden')} aria-label={t('fileOps.hidden')}><Icon name="eye" /></button>
+      <button type="button" class="nav-btn" onclick={startNewFolder} title={t('files.newFolder')} aria-label={t('files.newFolder')}><Icon name="folder-plus" /></button>
       {#if !local && onOpenTerminal}
-        <button type="button" class="nav-btn" onclick={() => onOpenTerminal(sessionId, currentPath)} title={t('fileOps.openTerminal')} aria-label={t('fileOps.openTerminal')}>&gt;_</button>
+        <button type="button" class="nav-btn" onclick={() => onOpenTerminal(sessionId, currentPath)} title={t('fileOps.openTerminal')} aria-label={t('fileOps.openTerminal')}><Icon name="terminal" /></button>
       {/if}
     </div>
   </div>
@@ -481,13 +484,13 @@
           <button type="button" class="crumb-btn" onclick={() => loadDir(crumb.path)}>{crumb.name}</button>
         {/each}
       </nav>
-      <button type="button" class="edit-path-btn" onclick={() => (editingPath = true)} title={t('fileOps.editPath')} aria-label={t('fileOps.editPath')}>&#x270E;</button>
+      <button type="button" class="edit-path-btn" onclick={() => (editingPath = true)} title={t('fileOps.editPath')} aria-label={t('fileOps.editPath')}><Icon name="edit" size={12} /></button>
     {/if}
   </div>
 
   <!-- Search Filter Bar -->
   <div class="search-filter-bar">
-    <span class="search-icon">&#x1F50D;</span>
+    <span class="search-icon"><Icon name="search" size={12} /></span>
     <input
       type="text"
       class="filter-input"
@@ -496,7 +499,7 @@
       bind:value={searchQuery}
     />
     {#if searchQuery}
-      <button type="button" class="clear-search-btn" aria-label={t('files.clear')} onclick={() => (searchQuery = '')}>&times;</button>
+      <button type="button" class="clear-search-btn" aria-label={t('files.clear')} onclick={() => (searchQuery = '')}><Icon name="close" size={12} /></button>
     {/if}
     <span class="item-count">
       {selected.length > 1
@@ -518,7 +521,7 @@
       </div>
     {:else if error}
       <div class="pane-error" role="alert">
-        <span class="error-icon">&#9888;</span>
+        <Icon name="alert" size={24} />
         <span>{error}</span>
         <button type="button" class="retry-btn" onclick={() => (currentPath ? refresh() : goHome())}>{t('fileOps.retry')}</button>
       </div>
@@ -580,7 +583,7 @@
               <td class="td-name">
                 <span class="file-name" title={entry.permissions == null ? entry.name : `${entry.name} (${formatMode(entry.permissions)})`}>{entry.name}</span>
                 {#if entry.isSymlink}
-                  <span class="link-target">→ {entry.linkTarget ?? '?'}</span>
+                  <span class="link-target"><Icon name="arrow-right" size={10} /> {entry.linkTarget ?? '?'}</span>
                 {/if}
               </td>
               <td class="td-size">{opensAsDirectory(entry) ? '-' : formatSize(entry.size)}</td>
@@ -748,7 +751,14 @@
     border: 1px solid rgba(59, 130, 246, 0.3);
   }
 
+  .pane-title-badge {
+    min-width: 0;
+  }
+
   .pane-title-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--text-secondary, #94a3b8);
   }
 
@@ -783,11 +793,6 @@
   .nav-btn.active {
     background: var(--accent-solid);
     color: var(--on-accent);
-  }
-
-  .home-icon {
-    font-size: 14px;
-    line-height: 1;
   }
 
   .drives-dropdown-container {
@@ -914,8 +919,8 @@
   }
 
   .search-icon {
+    display: inline-flex;
     color: var(--text-muted, #64748b);
-    font-size: 10px;
   }
 
   .filter-input {
@@ -968,7 +973,7 @@
   .th-icon { width: 28px; }
   .th-name { width: auto; }
   .th-size { width: 80px; text-align: right; }
-  .th-modified { width: 120px; text-align: right; }
+  .th-modified { width: 150px; text-align: right; }
 
   .file-row {
     cursor: pointer;

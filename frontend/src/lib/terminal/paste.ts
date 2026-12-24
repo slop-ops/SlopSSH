@@ -13,7 +13,8 @@ export interface PasteTarget {
 export interface PasteOptions {
   warnMultiline: boolean
   confirm(request: { text: string; label: string }): Promise<boolean>
-  /** Press Enter afterwards, as running a snippet does. */
+  /** Press Enter afterwards, as running a snippet does. Several lines are then
+   * always previewed: each one runs as soon as it arrives. */
   execute?: boolean
 }
 
@@ -29,7 +30,7 @@ export function isMultiline(text: string): boolean {
 export async function pasteText(target: PasteTarget, text: string, options: PasteOptions): Promise<boolean> {
   const clean = sanitizePaste(text)
   if (!clean || !target.isAlive()) return false
-  if (options.warnMultiline && isMultiline(clean)) {
+  if ((options.warnMultiline || options.execute) && isMultiline(clean)) {
     if (!(await options.confirm({ text: clean, label: target.label }))) return false
     // The shell may have gone while the dialog was open.
     if (!target.isAlive()) return false

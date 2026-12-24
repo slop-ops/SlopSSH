@@ -2,7 +2,7 @@
 
 **Starting point** — 0.5.2, commit cb355c9. The [review](PRODUCTION_REVIEW.md) explains the defects and the [previous checklist](docs/previous-fix-plan.md) records earlier work. Its completion labels are historical.
 
-**Status, 25 December 2026** — The implementation work of S0–S11 is done and tested on one Linux machine. 0.6.0 goes to live testers as a normal release. **It is not the 1.0 this plan describes:** nothing has been tried on Windows, nothing is signed and nobody outside the project has used it. See [status](#status).
+**Status, 25 December 2026** — The implementation work of S0–S11 is done and tested on one Linux machine. 0.6.0 goes to live testers as a normal release. **It is not the 1.0 this plan describes:** nobody has used it on a Windows desktop, nothing is signed and nobody outside the project has used it. See [status](#status).
 
 **Release promise** — A Windows or Linux user can open a native shell, verify an SSH server, split panes, switch by keyboard, transfer and edit files, investigate a problem and recover from a disconnect without sending input to the wrong host or damaging an existing file.
 
@@ -28,9 +28,9 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 
 | Sprint | State | Exit criteria |
 |---|---|---|
-| S0 | Workflows, fixtures and baseline written | Open: no workflow has run, no Windows baseline |
+| S0 | Done except the Windows baseline | Open: no Windows baseline |
 | S1 | Done | Met on Linux |
-| S2 | Done in code. Windows code only type-checked | Open: needs Windows |
+| S2 | Done in code. The tests pass on Windows in CI | Open: use on a Windows desktop |
 | S3 | Done | Met on Linux except Ctrl+C over SSH (384 ms, target 250). `vim`, `tmux` and PowerShell not tried |
 | S4 | Done | Met with simulated keys. IME and a second physical layout not tried at a real shell |
 | S5 | Done | Met on Linux |
@@ -49,12 +49,12 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 - Web interface: 244 unit tests, 63 Playwright tests with a simulated backend, type check without errors or warnings.
 - The release build on a private display: 17 functional scenarios, the budgets below and one hour under load. See the [results](docs/baselines/linux-candidate/README.md).
 - `cargo deny` and `npm audit`: no known advisory, and none ignored.
-- The Windows terminal code passes Clippy for the Windows target. It has not run on Windows since it was changed.
+- GitHub runs the same tests on Windows, including the local terminal ones, and they pass. Nobody has used the app on a Windows desktop yet.
 - The [Linux 0.5.2 baseline](docs/baselines/linux-0.5.2/README.md) has the earlier measurements, and Tabby and Muon SSH beside it.
 
 ### What only the owner can do
 
-1. Push the branch and let the workflows run (S0.3, S11.2). In GitHub, enable private vulnerability reporting.
+1. In GitHub, enable private vulnerability reporting.
 2. Run the [Windows checks](docs/windows-launch-verification.md) on Windows 11 (S0.5, S2) and the install, upgrade and removal tests on clean machines (S11.4).
 3. For a stable release, obtain a code-signing certificate and a release key and store them as described in [releasing](docs/releasing.md) (S11.3). 0.6 is unsigned by choice.
 4. Find five people for the three tasks in S6.1 and a pilot group for [S12](docs/pilot/README.md).
@@ -73,8 +73,8 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 
 - [x] S0.1 Change tag publication to draft or prerelease pending explicit promotion. Make Linux build retries return failure on exhaustion. Verify with a forced build failure in a dry run.
 - [x] S0.2 Build a small test environment with isolated profiles, a disposable OpenSSH/SFTP server, known fingerprints, controllable disconnects, a second host and a local PTY echo fixture. Keep secrets and transcripts out of artifacts.
-- [ ] S0.3 Add Windows and Linux test jobs. Pin Node, Tauri CLI and lockfile use. Isolate XDG paths and DISPLAY tests. Run formatting, Clippy, unit tests, frontend checks, build and browser flows. Archive failures.
-  - **Open:** Written in `verify.yml` and `audit.yml`. Never run on GitHub.
+- [x] S0.3 Add Windows and Linux test jobs. Pin Node, Tauri CLI and lockfile use. Isolate XDG paths and DISPLAY tests. Run formatting, Clippy, unit tests, frontend checks, build and browser flows. Archive failures.
+  - Ran on GitHub on 25 December 2026, on Ubuntu and Windows.
 - [x] S0.4 Replace body fallbacks and tautologies in app.spec.ts with named controls, actual dialog opening, focus return and an accessibility scan. Mock IPC explicitly in the browser. Add a packaged native smoke checklist.
 - [ ] S0.5 Record startup video, process tree, shell resolution, latency, memory, package size and screenshots for 0.5.2. Time the same tasks on Tabby and Muon where supported. Record versions and defaults.
   - **Open:** Linux is recorded. Windows is missing, and the Tabby and Muon SSH runs were single launches with different defaults.
@@ -101,9 +101,9 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 - [ ] S2.2 Use the Windows GUI subsystem for release builds and keep debug logs accessible. Suppress console creation only for confirmed noninteractive helpers. Verify the PTY remains interactive.
   - **Open:** Implemented. Needs a check on Windows that no console appears.
 - [ ] S2.3 Add profiles with executable, argument list, working directory and environment overrides. Validate saved choices. On Windows prefer explicit selection, detected pwsh, Windows PowerShell, then a valid ComSpec or system cmd. Offer WSL and Git Bash only when available. On Unix validate SHELL and fall back to /bin/sh. Explain missing selections and offer recovery.
-  - **Open:** Implemented and tested on Linux. Shell detection has not run on Windows.
+  - **Open:** Implemented and tested on Linux. The unit tests pass on Windows in CI. Not yet used by hand there.
 - [ ] S2.4 Retain the child and an interruptible reader. Deliver exit code once. Close handles, terminate owned jobs when appropriate and reap off the UI path. Release the registry lock before waiting. Prevent late output after close.
-  - **Open:** Implemented and tested on Linux, including 100 open and close cycles. The ConPTY tests have not run on Windows.
+  - **Open:** Implemented and tested on Linux, including 100 open and close cycles. The ConPTY tests pass on Windows in CI. Not yet used by hand there.
 
 **Exit** — On Windows without Git, WSL or SHELL, launch from Explorer ten times with no extra console and a usable prompt. Repeat with a stale Unix SHELL, a path containing spaces and a custom profile. On both OSes verify resize, shell exit and 100 open/close cycles with no orphan or blocked shutdown.
 
@@ -205,8 +205,8 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 
 - [x] S11.1 Repeat S0 against release builds. Profile IPC copies, renderer fallback, event-loop stalls, session locks and idle polling. Optimize only measured bottlenecks. Run an eight-hour soak with ten shells, repeated transfers and reconnects.
   - One hour of load passed. The owner dropped the eight-hour run on 25 December 2026 in favour of feedback from live testers. Two budgets are missed: Ctrl+C over SSH and memory kept after the first ten tabs.
-- [ ] S11.2 Verify version equality across tag, Cargo, Tauri, npm and package metadata. Build from a clean checkout with locked dependencies. Check advisories, licenses, release permissions and dependency inventory. Require DEB, AppImage, Arch, NSIS and MSI packages and fail on missing, stale or duplicate artifacts.
-  - **Open:** The checks and package workflows exist and the checks pass locally. The five packages have not been built by CI.
+- [x] S11.2 Verify version equality across tag, Cargo, Tauri, npm and package metadata. Build from a clean checkout with locked dependencies. Check advisories, licenses, release permissions and dependency inventory. Require DEB, AppImage, Arch, NSIS and MSI packages and fail on missing, stale or duplicate artifacts.
+  - All five packages were built on GitHub on 25 December 2026.
 - [ ] S11.3 Sign Windows binaries and installers, publish signed checksums for every package and independently verify downloads. Separate release channels. Keep updates notification-only until signature, platform, version, interrupted download and rejection tests pass. Never execute an unverified download.
   - **Not planned for 0.6:** Signing, checksums and verification are scripted and tested with throwaway keys. There is no certificate or release key. The updater only notifies.
 - [ ] S11.4 On fresh VMs test install, first start, upgrade from 0.5.2, profile backup, uninstall, reinstall and rollback. Validate file associations, tray exit, fonts, clipboard, keyboard and no extra console. Publish setup, shortcuts, limitations, recovery and private issue-reporting instructions.

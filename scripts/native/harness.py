@@ -395,9 +395,35 @@ class FakeTray:
         self.process = subprocess.Popen(
             [sys.executable, "-B", str(Path(__file__).with_name("fake_tray.py"))],
             stdout=subprocess.PIPE, text=True)
+        self.item = None
         if self.process.stdout.readline().strip() != "ready":
             self.stop()
             raise RuntimeError("the fake tray did not start")
+
+    def click(self, label):
+        """Chooses an entry of the application's tray menu."""
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gio, GLib
+
+        if self.item is None:
+            _, sender, path = self.process.stdout.readline().split()
+            self.item = sender, path
+        sender, path = self.item
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+        def call(object_path, interface, method, arguments):
+            return bus.call_sync(sender, object_path, interface, method, arguments, None,
+                                 Gio.DBusCallFlags.NONE, 3000, None).unpack()
+
+        menu = call(path, "org.freedesktop.DBus.Properties", "Get",
+                    GLib.Variant("(ss)", ("org.kde.StatusNotifierItem", "Menu")))[0]
+        _, (_, _, entries) = call(menu, "com.canonical.dbusmenu", "GetLayout",
+                                  GLib.Variant("(iias)", (0, -1, [])))
+        entry = next(number for number, properties, _ in entries
+                     if properties.get("label") == label)
+        call(menu, "com.canonical.dbusmenu", "Event",
+             GLib.Variant("(isvu)", (entry, "clicked", GLib.Variant("i", 0), 0)))
 
     def stop(self):
         if self.process.poll() is None:
@@ -478,7 +504,8 @@ class Environment:
             mine.add(server.server.pid)
         found = {}
         for pid, (_, command) in process_table().items():
-            if pid in mine or pid == 1 or "dbus-daemon" in command or "dbus-run-session" in command:
+            if (pid in mine or pid == 1 or "dbus-daemon" in command or "dbus-run-session" in command
+                    or "fake_tray.py" in command):
                 continue
             found[pid] = command
         return found

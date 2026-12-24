@@ -177,6 +177,17 @@ class Display:
             if interval:
                 time.sleep(interval)
 
+    def region(self, x, y, width, height):
+        """Raw pixels of a part of the screen, cheap enough to poll."""
+        image = self.x.XGetImage(self.display, self.root, x, y, width, height, 0xFFFFFFFF, 2)
+        if not image:
+            raise RuntimeError("XGetImage failed")
+        info = image.contents
+        data = C.string_at(info.data, info.bytes_per_line * height)
+        self.x.XFree(info.data)
+        self.x.XFree(image)
+        return data
+
     def screenshot(self, path):
         attributes = _Attributes()
         self.x.XGetWindowAttributes(self.display, self.root, C.byref(attributes))

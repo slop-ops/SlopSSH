@@ -5,17 +5,47 @@ All notable changes to SlopSSH (Rust/Tauri rewrite) will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+Tested on Linux from source only. See [PLAN.md](PLAN.md#status) for what is open.
+
 ### Added
-- Arch Linux x86_64 packages in CI and GitHub draft releases, with an AUR source recipe generator.
+- Split panes: nested, movable, zoomable, with local and remote shells side by side, restored after a restart. Remote panes come back offline and connect on request.
+- Command palette, a shortcut editor with chords, and a warning before pasting several lines.
+- Local shell profiles with program, arguments, folder and environment.
+- Host key questions before any password is sent, for every jump host as well.
+- Keyboard-interactive sign-in, passphrase and password prompts, proxies with a password, up to eight jump hosts, all editable in the session editor.
+- Local and remote port forwarding with status, and X11 forwarding on Linux.
+- SSH config import with a preview, and export of sessions and snippets without secrets.
+- Transfer queue with a limit per host, conflict questions, retry and a list of partial files.
+- Log viewer that pages through large files, follows rotation and searches; process, port, disk and load panels that say what is missing.
+- Plugin preview with consent, limits and safe mode, left out of default builds.
+- Backups of saved hosts, settings and snippets, with automatic recovery of a damaged file.
+- Arch Linux packages, signed checksums, promotion of tested files and an advisory check in the release workflows.
 
 ### Changed
+- Terminals, files and tools of a host share one connection.
+- Quitting asks when files are unsaved or transfers are running. Closing the window quits when the desktop has no tray.
+- Linux passwords are kept in the Secret Service. The kernel keyring used before forgot them at restart, so they have to be entered once more.
+- AES-GCM is preferred where the processor supports it. SFTP moved 1 GiB faster than the `sftp` command in both directions on loopback.
+- The default is four parallel transfers per host.
+- Updates are announced only. The app no longer downloads or runs an installer.
 - Release tags create draft prereleases after validating the full package set.
-- SSH checks unknown keys before authentication, including jump hosts. Credential storage uses memory when native keyring initialization fails.
-- Local terminals select a native default on Windows, report shell exit and release the child process on close.
-- Removed unverified updater downloads and privileged file commands from desktop IPC.
 
-### Documentation
-- Replaced the previous fix checklist with a production review, sprint plan and revised developer guides. Runtime behavior is unchanged.
+### Fixed
+- Typing no longer waits while another host connects, stalls or transfers.
+- Text split between two reads is no longer garbled.
+- A failed, cancelled or interrupted transfer leaves the original file as it was.
+- Shells of a returning host no longer take the keyboard from another server's pane.
+- Saving settings or hosts can no longer leave a half-written file.
+- Pasting text copied from another application works on Linux.
+- Local shells know their terminal type, report how they ended and leave no process behind.
+
+### Removed
+- The `.slopssh` file association, which opened nothing.
+- Privileged file commands from the desktop bridge.
+
+### Security
+- russh, russh-sftp and other dependencies updated. No advisory known to `cargo deny` or `npm audit` remains.
+- A server can only open the forwarding and X11 channels that were asked for.
 
 ## [0.5.2] - 2026-09-22
 

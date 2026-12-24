@@ -2,7 +2,7 @@
 
 A desktop SSH client for Windows and Linux built with Rust, Tauri 2, Svelte 5 and xterm.js. The goal is to switch between local shells, SSH panes, remote files and diagnostics without losing your keyboard focus or your place on the server.
 
-**SlopSSH is in development. Use disposable profiles, hosts and files.** No installed package has been tested, packages are not signed and Windows behaviour is unverified.
+**SlopSSH is in development. Use disposable profiles, hosts and files.** It has been tested from source on one Linux machine ([results](docs/baselines/linux-candidate/README.md)). No installed package has been tested, packages are not signed and Windows behaviour is unverified.
 
 ## What you can evaluate
 
@@ -27,7 +27,7 @@ These describe implementation coverage. A successful build alone does not establ
 - [Security policy and private reporting](SECURITY.md)
 - [Pilot material](docs/pilot/README.md) (not yet run)
 
-The [production review](PRODUCTION_REVIEW.md) and [sprint plan](PLAN.md) describe the path to 1.0.
+The [production review](PRODUCTION_REVIEW.md) and [sprint plan](PLAN.md) describe the path to 1.0 and what is still open.
 
 ## Work on SlopSSH
 

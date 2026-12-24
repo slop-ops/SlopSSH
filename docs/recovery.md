@@ -101,7 +101,9 @@ file, connect to the host first. Without `staged_transfers.json`, look for
 
 ## Roll back to 0.5.2
 
-0.5.2 is commit `cb355c9`. **This rollback has not been rehearsed.**
+0.5.2 is commit `cb355c9`. This was tried once on Linux with a build from
+source: 0.5.2 opened a newer profile with its host and settings, and the newer
+version read it back. **It has not been tried with installed packages.**
 
 1. Quit SlopSSH and back up the configuration directory.
 2. Best: restore the backup taken before the upgrade.

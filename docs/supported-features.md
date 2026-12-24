@@ -14,6 +14,8 @@ a package says nothing about the features in it.
 - **browser**: Playwright against the web interface with a simulated backend. It
   checks the dialogs, not SSH or the desktop webview.
 - **unit**: tests of the logic alone, without a server.
+- The release build itself was also [run](baselines/linux-candidate/README.md) on a
+  private display with key sign-in, saved passwords and transfers.
 
 | Feature | Tested how (Linux, from source) | DEB | AppImage | Arch | NSIS | MSI |
 |---|---|---|---|---|---|---|
@@ -73,8 +75,7 @@ tested.
   For `-R` the server decides whether to honour it (`GatewayPorts`).
 - Forwards are not restored after a reconnect. Those of a lost connection stay
   listed as ended until dismissed.
-- All channels of a session share one connection. A forwarded connection whose
-  receiver stops reading can delay the others.
+- All channels of a session share one connection and its bandwidth.
 - UDP and dynamic (`-D`) forwarding are not supported.
 
 ### X11

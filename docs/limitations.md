@@ -10,7 +10,9 @@ host, forwarding, X11 and import limits are in the
   unverified. There is no macOS package.
 - Packages are not signed.
 - No usability study or pilot has been run yet.
-- Performance has no verified targets.
+- Performance was [measured](baselines/linux-candidate/README.md) on one Linux
+  machine. Stopping endless output with Ctrl+C over SSH took up to 0.4 s, and
+  memory used by closed tabs is mostly kept for new ones.
 
 ## Workspace
 
@@ -18,8 +20,8 @@ host, forwarding, X11 and import limits are in the
   until you connect them. Processes and scrollback are not restored; local panes
   start new shells.
 - A tab holds at most 16 panes and there are at most 64 tabs.
-- Closing the window hides SlopSSH to the tray when a tray is available; use
-  **Quit** to exit.
+- Closing the window hides SlopSSH to the tray when a tray is available, and quits
+  otherwise. Use **Quit** to exit in either case.
 - Folders for saved hosts can be created but not renamed or deleted in the
   interface.
 - SlopSSH registers no file type. Bring an exported file in with

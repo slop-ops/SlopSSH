@@ -12,10 +12,11 @@ use tokio::sync::{Notify, mpsc};
 
 /// Tracing target of the latency events.
 pub const LATENCY: &str = "slopssh::latency";
-/// Output stops once more than this many emitted bytes are unacknowledged.
-pub const PAUSE_ABOVE: usize = 1024 * 1024;
+/// Output stops once more than this many emitted bytes are unacknowledged. All
+/// of it is still shown after Ctrl+C, so it is about a frame's worth.
+pub const PAUSE_ABOVE: usize = 256 * 1024;
 /// Paused output resumes once fewer than this many bytes are unacknowledged.
-pub const RESUME_BELOW: usize = 512 * 1024;
+pub const RESUME_BELOW: usize = 128 * 1024;
 /// Input bytes that may wait for the shell. A single larger write is accepted
 /// into an empty queue so that a big paste still goes through.
 pub const INPUT_LIMIT: usize = 1024 * 1024;

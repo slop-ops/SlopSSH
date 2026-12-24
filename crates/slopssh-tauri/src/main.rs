@@ -27,8 +27,8 @@ use commands::{
     signal_remote_process, ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected,
     ssh_open_shell, ssh_resize_shell, ssh_write_shell, transfer_cancel, transfer_clear_completed,
     transfer_enqueue, transfer_inspect, transfer_list, transfer_partial_delete,
-    transfer_partial_forget, transfer_partials, transfer_retry, transfer_upload_dropped,
-    update_session, update_snippet, update_tray_tooltip,
+    transfer_partial_forget, transfer_partials, transfer_retry, transfer_retry_snapshot,
+    transfer_upload_dropped, update_session, update_snippet, update_tray_tooltip,
 };
 use state::AppState;
 
@@ -175,6 +175,7 @@ pub fn run() {
             transfer_inspect,
             transfer_cancel,
             transfer_retry,
+            transfer_retry_snapshot,
             transfer_list,
             transfer_clear_completed,
             transfer_partials,

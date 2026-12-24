@@ -81,6 +81,9 @@ export interface FileItem {
   isSymlink: boolean
   size: number
   modified: number | null
+  permissions?: number | null
+  linkTarget?: string | null
+  linkIsDir?: boolean
 }
 
 export interface Snippet {
@@ -91,7 +94,7 @@ export interface Snippet {
 }
 
 export type TransferDirection = 'Upload' | 'Download'
-export type TransferStatus = 'Queued' | 'InProgress' | 'Completed' | 'Failed' | 'Cancelled'
+export type TransferStatus = 'Queued' | 'Running' | 'Cancelling' | 'Cancelled' | 'Failed' | 'Committed'
 export type ConflictResolution = 'Overwrite' | 'Skip' | 'Rename' | 'Prompt'
 
 export interface TransferRequest {
@@ -104,6 +107,20 @@ export interface TransferRequest {
   conflict_resolution: ConflictResolution
 }
 
+export type TransferErrorKind =
+  | 'exists'
+  | 'changed'
+  | 'sourceChanged'
+  | 'noAtomicReplace'
+  | 'unsupported'
+  | 'notFound'
+  | 'permission'
+  | 'lost'
+  | 'commitUnknown'
+  | 'cancelled'
+  | 'skipped'
+  | 'other'
+
 export interface TransferProgress {
   id: string
   bytes_transferred: number
@@ -111,6 +128,12 @@ export interface TransferProgress {
   status: TransferStatus
   error: string | null
   speed_bps: number
+  error_kind?: TransferErrorKind | null
+  session_id?: string
+  direction?: TransferDirection
+  source_path?: string
+  dest_path?: string
+  seq?: number
 }
 
 export type ForwardDirection = 'local' | 'remote'

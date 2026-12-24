@@ -369,6 +369,78 @@ async fn a_source_that_changes_during_the_copy_is_not_committed() {
 }
 
 #[tokio::test]
+async fn a_growing_file_can_be_downloaded_as_a_snapshot() {
+    let harness = Harness::new();
+    let mut log = content(300_000, 3);
+    harness.remote.write("file", &log);
+
+    for snapshot in [false, true] {
+        let gate = harness.server.gate(Op::Read, 0);
+        if snapshot {
+            harness.events.lock().unwrap().clear();
+            harness.engine.retry_snapshot("t").await.unwrap();
+        } else {
+            harness.download("t", "file", Prompt).await;
+        }
+        gate.wait().await;
+        let at_open = log.clone();
+        log.extend_from_slice(b"one more line\n");
+        harness.remote.write("file", &log);
+        gate.release();
+        let finished = harness.finished("t").await;
+        if snapshot {
+            assert_eq!(finished.status, Committed, "{:?}", finished.error);
+            assert_eq!(finished.total_bytes, at_open.len() as u64);
+            assert_eq!(harness.local.read("file"), at_open);
+        } else {
+            // Without the explicit choice a changing source is never committed.
+            assert_eq!(finished.error_kind, Some(ErrorKind::SourceChanged));
+            assert!(harness.local.names().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_of_a_file_that_shrinks_is_not_committed() {
+    let harness = Harness::new();
+    harness.local.write("file", ORIGINAL);
+    harness.remote.write("file", &content(300_000, 3));
+
+    for snapshot in [false, true] {
+        harness.remote.write("file", &content(300_000, 3));
+        let gate = harness.server.gate(Op::Read, 0);
+        if snapshot {
+            harness.events.lock().unwrap().clear();
+            harness.engine.retry_snapshot("t").await.unwrap();
+        } else {
+            harness.download("t", "file", Overwrite).await;
+        }
+        gate.wait().await;
+        harness.remote.write("file", b"rotated");
+        gate.release();
+        let failed = harness.finished("t").await;
+        assert_eq!(failed.error_kind, Some(ErrorKind::SourceChanged));
+        assert_eq!(harness.local.read("file"), ORIGINAL);
+        assert_eq!(harness.local.names(), ["file"]);
+    }
+}
+
+#[tokio::test]
+async fn only_a_download_with_a_changed_source_can_be_a_snapshot() {
+    let harness = Harness::new();
+    harness.local.write("file", ORIGINAL);
+    harness.upload("up", "file", Prompt).await;
+    harness.finished("up").await;
+    assert!(harness.engine.retry_snapshot("up").await.is_err());
+    harness.download("down", "file", Prompt).await;
+    assert_eq!(
+        harness.finished("down").await.error_kind,
+        Some(ErrorKind::Exists)
+    );
+    assert!(harness.engine.retry_snapshot("down").await.is_err());
+}
+
+#[tokio::test]
 async fn existing_destinations_need_an_explicit_choice() {
     let harness = Harness::new();
     replacement(&harness, true);

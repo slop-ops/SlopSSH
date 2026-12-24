@@ -9,7 +9,6 @@ import type {
   DirEntry,
   FileItem,
   Snippet,
-  TransferProgress,
   SshKeyInfo,
   EditorInfo,
   PluginInfo,
@@ -130,14 +129,6 @@ export async function sftpRename(sessionId: string, from: string, to: string): P
   return invoke('sftp_rename', { sessionId, from, to })
 }
 
-export async function sftpReadFile(sessionId: string, path: string): Promise<string> {
-  return invoke<string>('sftp_read_file', { sessionId, path })
-}
-
-export async function sftpWriteFile(sessionId: string, path: string, data: string): Promise<void> {
-  return invoke('sftp_write_file', { sessionId, path, data })
-}
-
 export async function sftpStat(sessionId: string, path: string): Promise<DirEntry['attributes']> {
   return invoke('sftp_stat', { sessionId, path })
 }
@@ -188,38 +179,6 @@ export async function updateSnippet(snippet: Snippet): Promise<void> {
 
 export async function deleteSnippet(snippetId: string): Promise<void> {
   return invoke('delete_snippet', { snippetId })
-}
-
-export async function transferUpload(
-  transferId: string,
-  sessionId: string,
-  localPath: string,
-  remotePath: string,
-  fileSize: number,
-): Promise<void> {
-  return invoke('transfer_upload', { transferId, sessionId, localPath, remotePath, fileSize })
-}
-
-export async function transferDownload(
-  transferId: string,
-  sessionId: string,
-  remotePath: string,
-  localPath: string,
-  fileSize: number,
-): Promise<void> {
-  return invoke('transfer_download', { transferId, sessionId, remotePath, localPath, fileSize })
-}
-
-export async function transferCancel(transferId: string): Promise<boolean> {
-  return invoke<boolean>('transfer_cancel', { transferId })
-}
-
-export async function transferList(): Promise<TransferProgress[]> {
-  return invoke('transfer_list')
-}
-
-export async function transferClearCompleted(): Promise<void> {
-  return invoke('transfer_clear_completed')
 }
 
 export function readLogTail(sessionId: string, path: string, lines: number): Promise<{ stdout: string; exitCode: number }> {
@@ -325,23 +284,6 @@ export function migrateLegacyCredentials(removeSource: boolean): Promise<number>
 
 export function credentialDelete(sessionId: string): Promise<void> {
   return invoke('credential_delete', { sessionId })
-}
-
-export async function archiveCreate(
-  sessionId: string,
-  archivePath: string,
-  sources: string[],
-  format: string,
-): Promise<void> {
-  return invoke('archive_create', { sessionId, archivePath, sources, format })
-}
-
-export async function archiveExtract(
-  sessionId: string,
-  archivePath: string,
-  targetDir: string,
-): Promise<void> {
-  return invoke('archive_extract', { sessionId, archivePath, targetDir })
 }
 
 export function localShellChoices(): Promise<ShellChoice[]> {

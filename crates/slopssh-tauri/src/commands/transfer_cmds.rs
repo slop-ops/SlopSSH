@@ -339,6 +339,20 @@ pub async fn transfer_retry(
         .map_err(|error| error.message)
 }
 
+/// Downloads a file that keeps changing, up to the size it has when opened.
+#[tauri::command]
+pub async fn transfer_retry_snapshot(
+    state: State<'_, AppState>,
+    transfer_id: String,
+) -> Result<(), String> {
+    tracing::debug!(transfer_id = %transfer_id, "transfer_retry_snapshot");
+    state
+        .transfer_engine
+        .retry_snapshot(&transfer_id)
+        .await
+        .map_err(|error| error.message)
+}
+
 #[tauri::command]
 pub async fn transfer_list(state: State<'_, AppState>) -> Result<Vec<TransferProgress>, String> {
     Ok(state.transfer_engine.list_progress().await)

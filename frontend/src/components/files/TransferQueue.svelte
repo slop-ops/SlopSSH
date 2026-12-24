@@ -1,288 +1,261 @@
 <script lang="ts">
-  import * as api from '$lib/api/invoke'
-  import { listen } from '@tauri-apps/api/event'
+  import ConflictDialog from './ConflictDialog.svelte'
+  import * as files from '$lib/api/files'
+  import { decide } from '$lib/files/conflicts'
+  import { baseName, formatSize, parentPath } from '$lib/files/paths'
+  import { isFinal, percent, totals } from '$lib/files/queue'
+  import {
+    getPartials,
+    getTransfers,
+    refreshPartials,
+    refreshTransfers,
+    startTransferStore,
+  } from '$lib/stores/transfers.svelte'
+  import { showToast } from '$lib/stores/toast.svelte'
+  import type { TransferProgress } from '$lib/types'
   import { t } from '$lib/utils/i18n'
 
-  interface TransferProgress {
-    id: string
-    bytes_transferred: number
-    total_bytes: number
-    status: string
-    error: string | null
-    speed_bps: number
-  }
+  let { onRevealInFiles }: { onRevealInFiles?: (sessionId: string, dir: string) => void } = $props()
 
-  let transfers = $state<TransferProgress[]>([])
   let expanded = $state(true)
+  let conflicts = $state<ConflictDialog>()
 
-  $effect(() => {
-    loadTransfers()
-    const poll = setInterval(loadTransfers, 5000)
-    const unlistenPromise = listen('transfers-changed', () => loadTransfers())
-    return () => {
-      clearInterval(poll)
-      unlistenPromise.then((fn) => fn())
-    }
-  })
+  startTransferStore()
 
-  async function loadTransfers() {
+  let transfers = $derived(getTransfers())
+  let partials = $derived(getPartials())
+  let summary = $derived(totals(transfers))
+
+  function name(item: TransferProgress): string {
+    const path = item.dest_path ?? ''
+    return baseName(path, item.direction === 'Download') || item.id
+  }
+
+  async function run(action: () => Promise<unknown>) {
     try {
-      const list = await api.transferList()
-      transfers = Array.isArray(list) ? list : []
-    } catch {
-      transfers = []
+      await action()
+    } catch (error) {
+      showToast(String(error), 'error')
     }
   }
 
-  async function cancelTransfer(id: string) {
-    try {
-      await api.transferCancel(id)
-      await loadTransfers()
-    } catch (e) {
-      console.error('Cancel failed:', e)
+  async function retry(item: TransferProgress) {
+    if (item.error_kind !== 'exists' && item.error_kind !== 'changed') {
+      await files.transferRetry(item.id)
+      return
     }
+    // The destination is not what the user last saw, so ask again.
+    const direction = item.direction === 'Download' ? 'download' : 'upload'
+    const local = direction === 'download'
+    const dest = item.dest_path ?? ''
+    const fileName = baseName(dest, local)
+    const existing = await files.transferInspect(item.session_id ?? '', direction, parentPath(dest, local), [fileName])
+    const decisions = await decide([item], existing, async (_, found, remaining) =>
+      (await conflicts?.ask(fileName, found, remaining)) ?? null,
+    )
+    const decision = decisions?.[0]
+    if (decision) await files.transferRetry(item.id, decision.policy, decision.expected)
   }
 
-  async function clearCompleted() {
-    try {
-      await api.transferClearCompleted()
-      await loadTransfers()
-    } catch (e) {
-      console.error('Clear failed:', e)
-    }
+  async function clearFinished() {
+    await files.transferClearCompleted()
+    await refreshTransfers()
   }
 
-  function formatBytes(bytes: number): string {
-    if (bytes === 0) return '0 B'
-    const units = ['B', 'KB', 'MB', 'GB']
-    const i = Math.floor(Math.log(bytes) / Math.log(1024))
-    return (bytes / Math.pow(1024, i)).toFixed(1) + ' ' + units[i]
+  async function partial(action: (id: string) => Promise<void>, id: string) {
+    await run(() => action(id))
+    await refreshPartials()
   }
-
-  function formatSpeed(bps: number): string {
-    return formatBytes(bps) + '/s'
-  }
-
-  function percent(t: TransferProgress): number {
-    if (t.total_bytes === 0) return 0
-    return Math.round((t.bytes_transferred / t.total_bytes) * 100)
-  }
-
-  let activeCount = $derived(
-    transfers.filter((t) => t.status === 'InProgress' || t.status === 'Queued').length,
-  )
-  let completedCount = $derived(transfers.filter((t) => t.status === 'Completed').length)
 </script>
 
-{#if transfers.length > 0}
-  <div class="transfer-queue" class:collapsed={!expanded}>
-    <div class="header" role="button" tabindex={0} onclick={() => (expanded = !expanded)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') expanded = !expanded }} aria-label="Toggle transfers">
-      <span class="title">
-        {t('files.transfers')}
-        {#if activeCount > 0}
-          <span class="badge">{activeCount}</span>
-        {/if}
+{#if transfers.length > 0 || partials.length > 0}
+  <section class="transfer-queue" aria-label={t('files.transfers')}>
+    <div class="header">
+      <button type="button" class="toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+        {expanded ? '▾' : '▸'} {t('files.transfers')}
+      </button>
+      <span class="totals">
+        {t('fileOps.totals', {
+          active: String(summary.active),
+          committed: String(summary.committed),
+          failed: String(summary.failed),
+          cancelled: String(summary.cancelled),
+        })}
       </span>
-      <div class="header-actions">
-        {#if completedCount > 0}
-          <button class="clear-btn" onclick={(e: Event) => { e.stopPropagation(); clearCompleted() }}>{t('files.clear')}</button>
-        {/if}
-        <span class="expand-icon">{expanded ? 'v' : '^'}</span>
-      </div>
+      {#if summary.total > summary.active}
+        <button type="button" onclick={() => run(clearFinished)}>{t('fileOps.clearFinished')}</button>
+      {/if}
     </div>
 
     {#if expanded}
-      <div class="transfer-list">
-        {#each transfers as t (t.id)}
-          <div class="transfer-item" class:active={t.status === 'InProgress'}>
-            <div class="transfer-info">
-              <span class="transfer-id">{t.id.slice(0, 8)}</span>
-              <span class="transfer-status" class:success={t.status === 'Completed'} class:failed={t.status === 'Failed'}>
-                {t.status}
+      <ul>
+        {#each transfers as item (item.id)}
+          <li>
+            <div class="line">
+              <span aria-hidden="true">{item.direction === 'Download' ? '↓' : '↑'}</span>
+              <span class="name" title={item.dest_path}>{name(item)}</span>
+              <span class="state" class:success={item.status === 'Committed'} class:failed={item.status === 'Failed'}>
+                {t(`fileOps.state${item.status}`)}
               </span>
-            </div>
-            <div class="progress-bar-container">
-              <div class="progress-bar" style:width="{percent(t)}%"></div>
-            </div>
-            <div class="transfer-details">
-              <span>{formatBytes(t.bytes_transferred)} / {formatBytes(t.total_bytes)}</span>
-              {#if t.status === 'InProgress' && t.speed_bps > 0}
-                <span class="speed">{formatSpeed(t.speed_bps)}</span>
+              <span class="size">
+                {formatSize(item.bytes_transferred)} / {formatSize(item.total_bytes)}
+                {#if item.status === 'Running' && item.speed_bps > 0}
+                  · {formatSize(item.speed_bps)}/s
+                {/if}
+              </span>
+              {#if item.status === 'Queued' || item.status === 'Running'}
+                <button type="button" aria-label={t('fileOps.cancelItem', { name: name(item) })} onclick={() => run(() => files.transferCancel(item.id))}>
+                  {t('common.cancel')}
+                </button>
+              {:else if item.status === 'Failed' || item.status === 'Cancelled'}
+                <button type="button" aria-label={t('fileOps.retryItem', { name: name(item) })} onclick={() => run(() => retry(item))}>
+                  {t('fileOps.retry')}
+                </button>
+                {#if item.direction === 'Download' && item.error_kind === 'sourceChanged'}
+                  <button type="button" title={t('fileOps.snapshotHint')} onclick={() => run(() => files.transferRetrySnapshot(item.id))}>
+                    {t('fileOps.snapshot')}
+                  </button>
+                {/if}
+              {:else if item.status === 'Committed' && item.direction === 'Upload' && onRevealInFiles}
+                <button type="button" onclick={() => onRevealInFiles(item.session_id ?? '', parentPath(item.dest_path ?? '/', false))}>
+                  {t('fileOps.reveal')}
+                </button>
               {/if}
             </div>
-            {#if t.status === 'InProgress' || t.status === 'Queued'}
-              <button class="cancel-btn" onclick={() => cancelTransfer(t.id)} aria-label="Cancel transfer">x</button>
+            {#if !isFinal(item.status)}
+              <progress max="100" value={percent(item)} aria-label={name(item)}></progress>
             {/if}
-            {#if t.error}
-              <div class="transfer-error">{t.error}</div>
+            {#if item.error}
+              <div class="failed" role="alert">{item.error}</div>
             {/if}
-          </div>
+          </li>
         {/each}
-      </div>
+      </ul>
+
+      {#if partials.length > 0}
+        <div class="partials">
+          <strong>{t('fileOps.partialsTitle', { count: String(partials.length) })}</strong>
+          <ul>
+            {#each partials as entry (entry.id)}
+              <li class="line">
+                <span class="name" title={entry.path}>{entry.local ? t('fileOps.thisComputer') : entry.host}: {entry.path}</span>
+                <button type="button" onclick={() => partial(files.transferPartialDelete, entry.id)}>
+                  {t('common.delete')}
+                </button>
+                <button type="button" onclick={() => partial(files.transferPartialForget, entry.id)}>
+                  {t('fileOps.keepFile')}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
     {/if}
-  </div>
+  </section>
 {/if}
+
+<ConflictDialog bind:this={conflicts} />
 
 <style>
   .transfer-queue {
     border-top: 1px solid var(--border-primary);
     background: var(--bg-secondary);
-    max-height: 200px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .transfer-queue.collapsed {
-    max-height: 36px;
-  }
-
-  .header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 6px 12px;
-    cursor: pointer;
-    border-bottom: 1px solid var(--border-primary);
+    max-height: 220px;
+    overflow-y: auto;
     flex-shrink: 0;
-  }
-
-  .title {
     font-size: 11px;
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
   }
 
-  .badge {
-    background: var(--accent);
-    color: var(--text-inverse);
-    font-size: 10px;
-    padding: 1px 6px;
-    border-radius: 8px;
-    text-transform: none;
-    letter-spacing: 0;
-  }
-
-  .header-actions {
+  .header,
+  .line {
     display: flex;
     align-items: center;
     gap: 8px;
+    padding: 3px 12px;
   }
 
-  .clear-btn {
-    background: none;
-    border: none;
-    color: var(--text-tertiary);
-    font-size: 11px;
-    cursor: pointer;
-    padding: 2px 4px;
+  .header {
+    position: sticky;
+    top: 0;
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-primary);
   }
 
-  .clear-btn:hover {
-    color: var(--text-primary);
-  }
-
-  .expand-icon {
-    color: var(--text-tertiary);
-    font-size: 10px;
-  }
-
-  .transfer-list {
+  .totals {
     flex: 1;
-    overflow-y: auto;
-    padding: 4px 0;
+    color: var(--text-tertiary);
   }
 
-  .transfer-item {
-    padding: 4px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    position: relative;
+  button {
+    background: none;
+    border: 1px solid var(--border-primary);
+    border-radius: 3px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font: inherit;
+    padding: 1px 6px;
   }
 
-  .transfer-item.active {
+  button:hover {
+    color: var(--text-primary);
     background: var(--bg-hover);
   }
 
-  .transfer-info {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
+  button:focus-visible {
+    outline: 2px solid var(--accent);
   }
 
-  .transfer-id {
-    font-size: 11px;
-    color: var(--text-primary);
-    font-family: 'JetBrains Mono', monospace;
-  }
-
-  .transfer-status {
-    font-size: 10px;
-    color: var(--text-tertiary);
-  }
-
-  .transfer-status.success {
-    color: var(--success);
-  }
-
-  .transfer-status.failed {
-    color: var(--error);
-  }
-
-  .progress-bar-container {
-    height: 3px;
-    background: var(--border-primary);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-
-  .progress-bar {
-    height: 100%;
-    background: var(--accent);
-    border-radius: 2px;
-    transition: width 0.3s ease;
-  }
-
-  .transfer-details {
-    display: flex;
-    justify-content: space-between;
-    font-size: 10px;
-    color: var(--text-tertiary);
-  }
-
-  .speed {
-    color: var(--success);
-  }
-
-  .cancel-btn {
-    position: absolute;
-    right: 8px;
-    top: 4px;
-    background: none;
+  .toggle {
     border: none;
+    text-transform: uppercase;
+  }
+
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .size,
+  .state {
     color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 10px;
-    padding: 2px 4px;
-    opacity: 0;
-    transition: opacity 0.15s;
+    white-space: nowrap;
   }
 
-  .transfer-item:hover .cancel-btn {
-    opacity: 1;
+  .state.success {
+    color: var(--success);
   }
 
-  .cancel-btn:hover {
+  .failed,
+  .state.failed {
     color: var(--error);
   }
 
-  .transfer-error {
-    font-size: 10px;
-    color: var(--error);
-    padding: 2px 0;
+  li > .failed {
+    padding: 0 12px 2px 28px;
+  }
+
+  progress {
+    display: block;
+    width: calc(100% - 24px);
+    height: 4px;
+    margin: 0 12px;
+    accent-color: var(--accent);
+  }
+
+  .partials {
+    border-top: 1px solid var(--border-primary);
+    padding-top: 4px;
+  }
+
+  .partials strong {
+    padding: 0 12px;
   }
 </style>

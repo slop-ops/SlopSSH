@@ -41,6 +41,8 @@ struct Job {
     cancel: watch::Sender<bool>,
     /// Set once the final rename may run; cancellation is refused from then on.
     committing: bool,
+    /// The user accepted a copy of a file that may still be growing.
+    snapshot: bool,
     attempt: u32,
 }
 
@@ -170,12 +172,20 @@ async fn copy(
     path: &str,
     meta: Meta,
     staged: &mut Staged<'_>,
+    snapshot: bool,
     progress: impl Fn(u64, f64) + Send + Sync,
 ) -> Result<()> {
     let mut reader = source.open_read(path, meta.size).await?;
     let started = Instant::now();
     let mut reported = Instant::now();
-    while let Some(chunk) = reader.next().await? {
+    // A snapshot ends at the size seen at open, however much is appended.
+    while !(snapshot && staged.written() >= meta.size)
+        && let Some(mut chunk) = reader.next().await?
+    {
+        if snapshot {
+            let room = meta.size - staged.written();
+            chunk.truncate(usize::try_from(room).unwrap_or(usize::MAX));
+        }
         staged.write(chunk).await?;
         if reported.elapsed() >= PROGRESS_INTERVAL {
             reported = Instant::now();
@@ -184,15 +194,20 @@ async fn copy(
         }
     }
     drop(reader);
-    let unchanged = source
-        .stat(path)
-        .await?
-        .is_some_and(|after| after.stamp() == meta.stamp());
-    // Pseudo files report a size of zero; anything else must match exactly.
-    if !unchanged || (meta.size > 0 && staged.written() != meta.size) {
+    let after = source.stat(path).await?;
+    let problem = if snapshot {
+        let complete = staged.written() == meta.size;
+        (!complete || after.is_none_or(|after| after.size < meta.size)).then_some("shrank")
+    } else {
+        // Pseudo files report a size of zero; anything else must match exactly.
+        let unchanged = after.is_some_and(|after| after.stamp() == meta.stamp())
+            && (meta.size == 0 || staged.written() == meta.size);
+        (!unchanged).then_some("changed")
+    };
+    if let Some(problem) = problem {
         return Err(TransferError::new(
             ErrorKind::SourceChanged,
-            format!("{path} changed while it was being copied"),
+            format!("{path} {problem} while it was being copied"),
         ));
     }
     staged.seal().await?;
@@ -201,7 +216,7 @@ async fn copy(
 }
 
 async fn run(shared: &Shared, id: &str, attempt: u32) -> Result<String> {
-    let (request, host, connector, mut cancel) = {
+    let (request, host, connector, mut cancel, snapshot) = {
         let jobs = lock(&shared.jobs);
         let job = jobs
             .iter()
@@ -212,6 +227,7 @@ async fn run(shared: &Shared, id: &str, attempt: u32) -> Result<String> {
             job.new.host.clone(),
             job.new.connector.clone(),
             job.cancel.subscribe(),
+            job.snapshot,
         )
     };
     let slots = lock(&shared.slots)
@@ -273,7 +289,7 @@ async fn run(shared: &Shared, id: &str, attempt: u32) -> Result<String> {
     let mut staged = commit::stage(destination, &shared.journal, &owner, plan).await?;
     let copied = cancellable(
         &mut cancel,
-        copy(source, path, meta, &mut staged, |bytes, speed| {
+        copy(source, path, meta, &mut staged, snapshot, |bytes, speed| {
             shared.update(id, attempt, |progress| {
                 progress.bytes_transferred = bytes;
                 progress.total_bytes = progress.total_bytes.max(bytes);
@@ -369,6 +385,7 @@ impl TransferEngine {
                 progress,
                 cancel: watch::channel(false).0,
                 committing: false,
+                snapshot: false,
                 attempt: 0,
             });
             jobs.last_mut().map(Job::changed)
@@ -387,6 +404,38 @@ impl TransferEngine {
         transfer_id: &str,
         choice: Option<(ConflictResolution, Option<Stamp>)>,
     ) -> Result<()> {
+        self.restart(transfer_id, |job| {
+            if let Some((policy, expected)) = choice {
+                job.new.request.conflict_resolution = policy;
+                job.new.request.expected = expected;
+            }
+            job.snapshot = false;
+            Ok(())
+        })
+    }
+
+    /// Runs a download that failed because its source changed again, copying
+    /// only the bytes present when the file is opened. A file that shrinks
+    /// below that size still fails.
+    pub async fn retry_snapshot(&self, transfer_id: &str) -> Result<()> {
+        self.restart(transfer_id, |job| {
+            if job.progress.direction != TransferDirection::Download
+                || job.progress.error_kind != Some(ErrorKind::SourceChanged)
+            {
+                return Err(TransferError::other(
+                    "Only a download whose source changed can be taken as a snapshot",
+                ));
+            }
+            job.snapshot = true;
+            Ok(())
+        })
+    }
+
+    fn restart(
+        &self,
+        transfer_id: &str,
+        prepare: impl FnOnce(&mut Job) -> Result<()>,
+    ) -> Result<()> {
         let (report, attempt) = {
             let mut jobs = lock(&self.shared.jobs);
             let job = jobs
@@ -401,10 +450,7 @@ impl TransferEngine {
                 .ok_or_else(|| {
                     TransferError::other("Only failed or cancelled transfers can be retried")
                 })?;
-            if let Some((policy, expected)) = choice {
-                job.new.request.conflict_resolution = policy;
-                job.new.request.expected = expected;
-            }
+            prepare(job)?;
             let seq = job.progress.seq;
             job.progress = initial_progress(&job.new.request);
             job.progress.seq = seq;
@@ -522,6 +568,7 @@ mod tests {
             progress,
             cancel: watch::channel(false).0,
             committing: false,
+            snapshot: false,
             attempt: 0,
         });
     }

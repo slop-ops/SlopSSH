@@ -169,18 +169,23 @@ describe('terminal output', () => {
     expect(adapter.acked.reduce((a, b) => a + b, 0)).toBe(3)
   })
 
-  it('batches one frame within the budget and keeps exact order', async () => {
+  it('writes the first output at once and batches what follows in the same frame', async () => {
     const { adapter, surface, frames, controller } = setup({ frameBudget: 8 })
     await controller.open()
     for (const part of ['abc', 'defgh', 'ijklmnopqrst', 'u']) adapter.output!(encoder.encode(part))
-    expect(surface.writes).toHaveLength(0)
+    // An echoed key does not wait for a frame.
+    expect(surface.text()).toBe('abc')
     frames.frame()
-    expect(surface.text()).toBe('abcdefgh')
+    expect(surface.text()).toBe('abcdefghijk')
     frames.frame()
     frames.frame()
     expect(surface.text()).toBe('abcdefghijklmnopqrstu')
-    expect(surface.writes).toHaveLength(3)
+    expect(surface.writes).toHaveLength(4)
+    frames.frame()
     expect(frames.pending).toBe(0)
+
+    adapter.output!(encoder.encode('v'))
+    expect(surface.text()).toBe('abcdefghijklmnopqrstuv')
   })
 
   it('acknowledges bytes only after the terminal has parsed them', async () => {
@@ -411,8 +416,10 @@ describe('terminal lifecycle', () => {
     opening.resolve()
     await done
     expect(adapter.close).toHaveBeenCalledTimes(2)
+    const written = surface.writes.length
+    adapter.output!(encoder.encode('late'))
     frames.frame()
-    expect(surface.writes).toHaveLength(0)
+    expect(surface.writes).toHaveLength(written)
     expect(surface.dispose).toHaveBeenCalledTimes(1)
     expect(adapter.unlistened).toBe(2)
     expect(states.map((s) => s.phase)).toEqual(['opening'])

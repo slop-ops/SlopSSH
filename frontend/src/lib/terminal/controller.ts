@@ -199,13 +199,20 @@ export function createTerminalController(adapter: TerminalAdapter, options: Cont
   function requestFlush() {
     cancelFlush ??= schedule(() => {
       cancelFlush = undefined
+      if (!output.length) return
       flush()
+      // Still busy: what arrives before the next frame is written with it.
+      requestFlush()
     })
   }
 
   function enqueueOutput(data: Uint8Array | string) {
     if (disposed || data.length === 0) return
     output.push(data)
+    if (cancelFlush) return
+    // Nothing was written this frame, as when a key is echoed: waiting for the
+    // next one would only add its length to the delay.
+    flush()
     requestFlush()
   }
 

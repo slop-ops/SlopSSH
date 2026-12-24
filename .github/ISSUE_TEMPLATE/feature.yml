@@ -1,0 +1,16 @@
+name: Feature request
+description: A task you cannot do today.
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Leave out host names, user names and other private details.
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today, and where does that fall short?

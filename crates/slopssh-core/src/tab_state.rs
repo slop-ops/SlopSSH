@@ -1,12 +1,9 @@
 //! Persistent tab layout state saved between application sessions.
 //!
 //! [`workspace`] is the current versioned format. The flat [`TabState`] is the
-//! 0.5.2 format: it is read once to migrate, and still written by the legacy
-//! commands until the frontend stops using them.
+//! 0.5.2 format, read once to migrate it.
 
 use serde::{Deserialize, Serialize};
-
-use crate::config::paths;
 
 pub mod workspace;
 
@@ -30,37 +27,6 @@ pub struct TabState {
     pub tabs: Vec<SavedTab>,
     /// Channel ID of the currently focused tab, if any.
     pub active_tab_id: Option<String>,
-}
-
-impl TabState {
-    /// Loads the tab state from disk, returning default state if the file
-    /// does not exist.
-    pub fn load() -> anyhow::Result<Self> {
-        let path = paths::tab_state_file()?;
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let content = std::fs::read_to_string(&path)?;
-        let state: TabState = serde_json::from_str(&content)?;
-        Ok(state)
-    }
-
-    /// Persists the current tab state to disk.
-    pub fn save(&self) -> anyhow::Result<()> {
-        let path = paths::tab_state_file()?;
-        let content = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
-        Ok(())
-    }
-
-    /// Removes the persisted tab state file from disk.
-    pub fn clear() -> anyhow::Result<()> {
-        let path = paths::tab_state_file()?;
-        if path.exists() {
-            std::fs::remove_file(&path)?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

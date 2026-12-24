@@ -15,6 +15,10 @@ const shell = {
   closed: [] as string[],
   writes: [] as { channelId: string; text: string }[],
   acked: 0,
+  quitAnswers: [] as boolean[],
+  quits: 0,
+  /** As the tray, the menu or the window's close button would. */
+  requestQuit: () => emit('quit-requested'),
   output: (channelId: string, text: string) =>
     emit(`terminal-output-${channelId}`, btoa(String.fromCharCode(...new TextEncoder().encode(text)))),
   exit: (channelId: string, status: number) =>
@@ -91,10 +95,27 @@ mockIPC(async (command, args) => {
       shell.closed.push((args as { channelId: string }).channelId)
       return
     case 'local_terminal_resize':
-    case 'save_tab_state':
+    case 'update_tray_tooltip':
+    case 'sftp_connect':
+    case 'sftp_disconnect':
+    case 'ssh_disconnect':
       return
-    case 'load_tab_state':
-      return null
+    case 'ssh_is_connected':
+      return false
+    // The layout outlives a reload, as workspace.json would.
+    case 'workspace_load': {
+      const stored = sessionStorage.getItem('mock-workspace')
+      return { state: stored ? JSON.parse(stored) : { version: 2, tabs: [], activeTabId: null }, notice: null }
+    }
+    case 'workspace_save':
+      sessionStorage.setItem('mock-workspace', JSON.stringify((args as { state: unknown }).state))
+      return
+    case 'quit_answer':
+      shell.quitAnswers.push((args as { prompting: boolean }).prompting)
+      return
+    case 'quit_confirm':
+      shell.quits++
+      return
     case 'get_version':
     case 'get_app_version':
       return '0.5.2'

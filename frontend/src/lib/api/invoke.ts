@@ -16,7 +16,6 @@ import type {
   PluginInfo,
   ConnectionPhase,
   ConnectResult,
-  TabState,
   UpdateInfo,
 } from '$lib/types'
 
@@ -316,18 +315,6 @@ export async function pluginShowNotification(
   body: string,
 ): Promise<void> {
   return invoke('plugin_show_notification', { pluginId, title, body })
-}
-
-export async function saveTabState(tabs: TabState): Promise<void> {
-  return invoke('save_tab_state', { tabs })
-}
-
-export async function loadTabState(): Promise<TabState> {
-  return invoke('load_tab_state')
-}
-
-export async function clearTabState(): Promise<void> {
-  return invoke('clear_tab_state')
 }
 
 export async function checkForUpdates(): Promise<UpdateInfo> {

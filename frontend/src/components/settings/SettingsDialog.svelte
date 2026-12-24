@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
+  import { trapFocus } from '../common/focusTrap'
   import CredentialSettings from './CredentialSettings.svelte'
   import LocalShellSettings from './LocalShellSettings.svelte'
   import ShortcutSettings from './ShortcutSettings.svelte'
@@ -56,18 +58,6 @@
       loadEditors()
       loadPlugins()
       loadFonts()
-    }
-  })
-
-  let dialogElement: HTMLDivElement | undefined = $state()
-
-  $effect(() => {
-    const element = dialogElement
-    if (!element) return
-    const opener = document.activeElement
-    element.focus()
-    return () => {
-      if (opener instanceof HTMLElement) opener.focus()
     }
   })
 
@@ -219,11 +209,13 @@
 </script>
 
 {#if open && settings}
-  <div class="backdrop" bind:this={dialogElement} onclick={(e) => { if (e.target === e.currentTarget) open = false }} onkeydown={(e) => { if (e.key === 'Escape') open = false }} role="dialog" aria-modal="true" aria-label={t('settings.title')} tabindex={-1}>
+  <div class="backdrop" use:trapFocus onclick={(e) => { if (e.target === e.currentTarget) open = false }} onkeydown={(e) => { if (e.key === 'Escape') open = false }} role="dialog" aria-modal="true" aria-label={t('settings.title')} tabindex={-1}>
     <div class="dialog" role="document">
       <div class="dialog-header">
         <h3>{t('settings.title')}</h3>
-        <button class="close-btn" onclick={() => (open = false)}>x</button>
+        <button type="button" class="close-btn" onclick={() => (open = false)} aria-label={t('shell.closeSettings')}>
+          <Icon name="close" size={14} />
+        </button>
       </div>
 
       <div class="dialog-body">
@@ -245,8 +237,8 @@
         <div class="content" role="tabpanel" id="tabpanel-{activeTab}">
           {#if activeTab === 'general'}
             <div class="field">
-              <label>{t('settings.language')}</label>
-              <select bind:value={settings.language}>
+              <label for="settings-language">{t('settings.language')}</label>
+              <select id="settings-language" bind:value={settings.language}>
                 <option value="en">English</option>
                 <option value="es">Spanish</option>
                 <option value="ru">Russian</option>
@@ -334,8 +326,8 @@
               </div>
             {/if}
             <div class="field">
-              <label>{t('settings.logLevel')}</label>
-              <select bind:value={settings.log_level}>
+              <label for="settings-log-level">{t('settings.logLevel')}</label>
+              <select id="settings-log-level" bind:value={settings.log_level}>
                 <option value="trace">Trace</option>
                 <option value="debug">Debug</option>
                 <option value="info">Info</option>
@@ -383,6 +375,7 @@
                     type="text"
                     bind:value={settings.font_family}
                     placeholder="e.g. Fira Code, Source Code Pro, monospace"
+                    aria-label={t('settings.fontFamily')}
                   />
                 </div>
               {/if}
@@ -399,12 +392,12 @@
               </div>
             </div>
             <div class="field">
-              <label>{t('settings.fontSize')}</label>
-              <input type="number" bind:value={settings.font_size} min="8" max="32" />
+              <label for="settings-font-size">{t('settings.fontSize')}</label>
+              <input id="settings-font-size" type="number" bind:value={settings.font_size} min="8" max="32" />
             </div>
             <div class="field">
-              <label>{t('settings.scrollback')}</label>
-              <input type="number" bind:value={settings.terminal_scrollback} min="100" max="100000" />
+              <label for="settings-scrollback">{t('settings.scrollback')}</label>
+              <input id="settings-scrollback" type="number" bind:value={settings.terminal_scrollback} min="100" max="100000" />
             </div>
             <div class="field">
               <label class="checkbox-label">
@@ -444,37 +437,37 @@
               </label>
             </div>
             <div class="field">
-              <label>{t('settings.defaultEditor')}</label>
-              <input type="text" bind:value={settings.default_edit_command} />
+              <label for="settings-default-editor">{t('settings.defaultEditor')}</label>
+              <input id="settings-default-editor" type="text" bind:value={settings.default_edit_command} />
             </div>
             <div class="field">
-              <label>{t('settings.parallelTransfers')}</label>
-              <input type="number" bind:value={settings.transfer_parallel_count} min="1" max="16" />
+              <label for="settings-parallel">{t('settings.parallelTransfers')}</label>
+              <input id="settings-parallel" type="number" bind:value={settings.transfer_parallel_count} min="1" max="16" />
             </div>
           {/if}
 
           {#if activeTab === 'connection'}
             <CredentialSettings />
             <div class="field">
-              <label>{t('settings.timeout')}</label>
-              <input type="number" bind:value={settings.connection_timeout_secs} min="5" max="300" />
+              <label for="settings-timeout">{t('settings.timeout')}</label>
+              <input id="settings-timeout" type="number" bind:value={settings.connection_timeout_secs} min="5" max="300" />
             </div>
             <div class="field">
-              <label>{t('settings.keepAlive')}</label>
-              <input type="number" bind:value={settings.keep_alive_interval_secs} min="0" max="600" />
+              <label for="settings-keep-alive">{t('settings.keepAlive')}</label>
+              <input id="settings-keep-alive" type="number" bind:value={settings.keep_alive_interval_secs} min="0" max="600" />
             </div>
           {/if}
 
           {#if activeTab === 'editor'}
             <div class="field">
-              <label>{t('settings.externalEditor')}</label>
-              <input type="text" bind:value={settings.external_editor} placeholder={t('settings.autoDetected')} />
+              <label for="settings-external-editor">{t('settings.externalEditor')}</label>
+              <input id="settings-external-editor" type="text" bind:value={settings.external_editor} placeholder={t('settings.autoDetected')} />
               <span class="hint">Leave empty for auto-detection. Enter command name or full path.</span>
             </div>
             {#if detectedEditors.length > 0}
               <div class="field">
-                <label>{t('settings.detectedEditors')}</label>
-                <div class="editor-list">
+                <span class="group-label" id="settings-detected">{t('settings.detectedEditors')}</span>
+                <div class="editor-list" role="group" aria-labelledby="settings-detected">
                   {#each detectedEditors as editor}
                     <button
                       class="editor-item"
@@ -517,6 +510,7 @@
                           <label class="toggle-label">
                             <input
                               type="checkbox"
+                              aria-label={plugin.name}
                               checked={plugin.enabled}
                               onchange={() => togglePlugin(plugin.id, !plugin.enabled)}
                             />
@@ -542,7 +536,7 @@
                           <p class="plugin-desc">{selected.description}</p>
                         {/if}
                         <div class="plugin-capabilities">
-                          <label>{t('settings.capabilities')}</label>
+                          <span class="group-label">{t('settings.capabilities')}</span>
                           <div class="cap-list">
                             {#each (selected.capabilities || []) as cap}
                               <span class="cap-badge">{cap}</span>
@@ -550,14 +544,16 @@
                           </div>
                         </div>
                         <div class="plugin-settings-section">
-                          <label>{t('settings.pluginSettings')}</label>
+                          <span class="group-label">{t('settings.pluginSettings')}</span>
                           {#if pluginSettingsMap[selectedPluginId]}
                             {#each Object.entries(pluginSettingsMap[selectedPluginId]) as [key, value]}
                               {#if value}
                                 <div class="plugin-setting-row">
                                   <span class="setting-key">{key}</span>
                                   <span class="setting-value">{value}</span>
-                                  <button class="icon-btn" onclick={() => deletePluginSetting(key)}>x</button>
+                                  <button class="icon-btn" onclick={() => deletePluginSetting(key)} aria-label="{t('settings.remove')} {key}">
+                                    <Icon name="close" size={12} />
+                                  </button>
                                 </div>
                               {/if}
                             {/each}
@@ -568,11 +564,13 @@
                             <input
                               type="text"
                               placeholder={t('settings.key')}
+                              aria-label={t('settings.key')}
                               bind:value={newSettingKey}
                             />
                             <input
                               type="text"
                               placeholder={t('settings.value')}
+                              aria-label={t('settings.value')}
                               bind:value={newSettingValue}
                             />
                             <button class="save-btn" onclick={savePluginSetting} disabled={!newSettingKey.trim()}>{t('settings.add')}</button>
@@ -608,6 +606,7 @@
 {/if}
 
 <style>
+
   .backdrop {
     position: fixed;
     inset: 0;
@@ -622,8 +621,9 @@
     background: var(--bg-tertiary);
     border: 1px solid var(--border-primary);
     border-radius: 8px;
-    width: 520px;
-    max-height: 80vh;
+    width: min(520px, calc(100vw - 16px));
+    /* Tall enough to reach every control at 200% scaling. */
+    max-height: min(720px, calc(100vh - 32px));
     display: flex;
     flex-direction: column;
     box-shadow: var(--shadow-lg);
@@ -703,7 +703,8 @@
     gap: 4px;
   }
 
-  .field label {
+  .field label,
+  .field .group-label {
     font-size: 11px;
     color: var(--text-secondary);
     text-transform: uppercase;
@@ -719,7 +720,6 @@
     padding: 6px 10px;
     color: var(--text-primary);
     font-size: 13px;
-    outline: none;
     font-family: inherit;
   }
 
@@ -784,9 +784,9 @@
   }
 
   .save-btn {
-    background: var(--accent);
+    background: var(--accent-solid);
     border: none;
-    color: var(--text-inverse);
+    color: var(--on-accent);
     padding: 6px 20px;
     border-radius: 4px;
     cursor: pointer;
@@ -794,7 +794,7 @@
   }
 
   .save-btn:hover {
-    background: var(--accent-hover);
+    background: var(--accent-solid-hover);
   }
 
   .save-btn:disabled {
@@ -951,7 +951,7 @@
     gap: 4px;
   }
 
-  .plugin-capabilities label {
+  .plugin-capabilities .group-label {
     font-size: 11px;
     color: var(--text-secondary);
     text-transform: uppercase;
@@ -978,7 +978,7 @@
     gap: 6px;
   }
 
-  .plugin-settings-section label {
+  .plugin-settings-section .group-label {
     font-size: 11px;
     color: var(--text-secondary);
     text-transform: uppercase;
@@ -1035,7 +1035,6 @@
     padding: 4px 8px;
     color: var(--text-primary);
     font-size: 12px;
-    outline: none;
     flex: 1;
   }
 
@@ -1135,7 +1134,6 @@
     color: var(--text-primary);
     font-family: 'JetBrains Mono', monospace;
     font-size: 11px;
-    outline: none;
   }
 
   .font-select-row {

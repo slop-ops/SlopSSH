@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte'
+  import { onMount, onDestroy, untrack } from 'svelte'
+  import Icon from '../../components/common/Icon.svelte'
   import { Terminal } from '@xterm/xterm'
   import { FitAddon } from '@xterm/addon-fit'
   import { WebglAddon } from '@xterm/addon-webgl'
@@ -10,9 +11,6 @@
   import { buildTerminalFontFamily } from '$lib/utils/fonts'
   import { t } from '$lib/utils/i18n'
   import { isModalOpen } from '$lib/commands/keyboard'
-  import { commandUi } from '$lib/commands/ui.svelte'
-  import { bindingsFor, formatBinding } from '$lib/utils/shortcuts'
-  import { listCommands } from '$lib/commands/registry'
   import { localAdapter, sshAdapter } from './adapters'
   import { createTerminalController, type TerminalController, type TerminalExit, type TerminalState } from './controller'
   import { registerTerminal } from './active'
@@ -27,6 +25,10 @@
     channelId,
     isActive = true,
     targetLabel,
+    restartToken = 0,
+    recovery = null,
+    onRestart,
+    onState,
     onExit,
     onFocus,
   }: {
@@ -35,9 +37,25 @@
     channelId: string
     isActive?: boolean
     targetLabel: string
+    /** A later value than at mount starts a new shell in this same terminal. */
+    restartToken?: number
+    /** Replaces the exit notice, e.g. while the host connection is gone. */
+    recovery?: {
+      message: string
+      detail?: string
+      action: string
+      busy?: boolean
+      run: () => void
+      cancel?: () => void
+    } | null
+    /** Asked instead of restarting here, for shells that need a connection first. */
+    onRestart?: () => void
+    onState?: (phase: TerminalState['phase']) => void
     onExit?: (exit: TerminalExit) => void
     onFocus?: () => void
   } = $props()
+
+  let restartedFor = untrack(() => restartToken)
 
   let terminalEl: HTMLDivElement | undefined = $state()
   let terminal: Terminal | undefined = $state.raw()
@@ -120,12 +138,6 @@
     void controller?.restart({ useSystemShell }).then(() => terminal?.focus())
   }
 
-  function shortcutHint(id: string, _version = commandUi.bindingsVersion): string {
-    const command = listCommands().find((item) => item.id === id)
-    const binding = command && bindingsFor(command)[0]
-    return binding ? ` (${formatBinding(binding)})` : ''
-  }
-
   function listenOn<K extends keyof HTMLElementEventMap>(
     element: HTMLElement,
     type: K,
@@ -161,7 +173,7 @@
       theme: getActiveXtermTheme(),
       fontFamily: buildTerminalFontFamily(settings.font_family),
       fontSize: settings.font_size || 14,
-      cursorBlink: true,
+      cursorBlink: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
       scrollback: settings.terminal_scrollback || 10000,
     })
     fitAddon = new FitAddon()
@@ -200,7 +212,10 @@
       kind === 'ssh' ? sshAdapter(sessionId, channelId) : localAdapter(channelId),
       {
         terminal: xterm,
-        onState: (state) => (view = state),
+        onState: (state) => {
+          view = state
+          onState?.(state.phase)
+        },
         onExit: (exit) => onExit?.(exit),
         onInputError: (error) =>
           showToast(t('keys.terminal.inputFailed', { target: targetLabel, error }), 'error'),
@@ -272,6 +287,13 @@
     return () => cancelAnimationFrame(frame)
   })
 
+  // A restart asked for before the old shell reported its end waits for it.
+  $effect(() => {
+    if (restartToken <= restartedFor || (view.phase !== 'exited' && view.phase !== 'failed')) return
+    restartedFor = restartToken
+    untrack(() => restart())
+  })
+
   $effect(() => {
     getTheme()
     if (terminal) terminal.options.theme = getActiveXtermTheme()
@@ -291,17 +313,18 @@
 </script>
 
 <div class="terminal-wrapper" role="group" aria-label={targetLabel}>
-  {#if view.phase === 'failed'}
+  {#if view.phase === 'failed' && !recovery}
     <div class="notice failed">
+      <Icon name="alert" />
       <p role="alert">{view.error}</p>
-      <button onclick={() => restart()}>{t('keys.terminal.retry')}</button>
+      <button class="btn" onclick={() => (onRestart ?? restart)()}>{t('keys.terminal.retry')}</button>
       {#if kind === 'local'}
-        <button onclick={() => restart(true)}>{t('keys.terminal.systemShell')}</button>
+        <button class="btn" onclick={() => restart(true)}>{t('keys.terminal.systemShell')}</button>
       {/if}
     </div>
   {/if}
 
-  <!-- Floating controls are positioned inside the screen so they never cover a notice. -->
+  <!-- The search bar floats inside the screen so it never covers a notice. -->
   <div class="screen">
     <div class="terminal-container" bind:this={terminalEl}></div>
 
@@ -321,8 +344,8 @@
             else if (e.key === 'Escape') closeSearch()
           }}
         />
-        <button class="search-btn" onclick={() => find(false)} title={t('keys.terminal.findPrevious')} aria-label={t('keys.terminal.findPrevious')}>&#x25B2;</button>
-        <button class="search-btn" onclick={() => find(true)} title={t('keys.terminal.findNext')} aria-label={t('keys.terminal.findNext')}>&#x25BC;</button>
+        <button class="search-btn" onclick={() => find(false)} title={t('keys.terminal.findPrevious')} aria-label={t('keys.terminal.findPrevious')}><Icon name="chevron-up" /></button>
+        <button class="search-btn" onclick={() => find(true)} title={t('keys.terminal.findNext')} aria-label={t('keys.terminal.findNext')}><Icon name="chevron-down" /></button>
         <button
           class="search-btn toggle-btn"
           class:active={searchMatchCase}
@@ -339,25 +362,31 @@
           title={t('keys.terminal.regex')}
           aria-label={t('keys.terminal.regex')}
         >.*</button>
-        <button class="search-btn close-search" onclick={closeSearch} title={t('common.close')} aria-label={t('common.close')}>&times;</button>
+        <button class="search-btn" onclick={closeSearch} title={t('common.close')} aria-label={t('common.close')}><Icon name="close" /></button>
       </div>
     {/if}
-
-    <div class="terminal-quick-actions">
-      <button class="quick-btn" onclick={() => (showSearch ? closeSearch() : openSearch())} title={t('keys.commands.terminalSearch') + shortcutHint('terminal.search')} aria-label={t('keys.commands.terminalSearch')}>&#x1F50D;</button>
-      <button class="quick-btn" onclick={() => zoom(1)} title={t('keys.commands.terminalZoomIn') + shortcutHint('terminal.zoomIn')} aria-label={t('keys.commands.terminalZoomIn')}>+</button>
-      <button class="quick-btn" onclick={() => zoom(-1)} title={t('keys.commands.terminalZoomOut') + shortcutHint('terminal.zoomOut')} aria-label={t('keys.commands.terminalZoomOut')}>-</button>
-      <button class="quick-btn" onclick={() => terminal?.clear()} title={t('keys.commands.terminalClear') + shortcutHint('terminal.clear')} aria-label={t('keys.commands.terminalClear')}>&#x232B;</button>
-    </div>
   </div>
 
-  {#if view.phase === 'exited' && view.exit}
+  {#if recovery}
+    <div class="notice transport_lost" role="status">
+      <Icon name={recovery.busy ? 'loader' : 'alert'} />
+      <p>
+        {recovery.message}
+        {#if recovery.detail}<span class="detail">{recovery.detail}</span>{/if}
+      </p>
+      <button class="btn" onclick={recovery.run} disabled={recovery.busy}>{recovery.action}</button>
+      {#if recovery.cancel}
+        <button class="btn" onclick={recovery.cancel}>{t('shell.actions.cancel')}</button>
+      {/if}
+    </div>
+  {:else if view.phase === 'exited' && view.exit}
     <div class="notice {view.exit.reason}" role="status">
+      <Icon name={view.exit.reason === 'exited' ? 'info' : 'alert'} />
       <p>
         {describeExit(view.exit)}
         {#if view.exit.message}<span class="detail">{view.exit.message}</span>{/if}
       </p>
-      <button onclick={() => restart()}>{restartLabel(kind, view.exit)}</button>
+      <button class="btn" onclick={() => (onRestart ?? restart)()}>{restartLabel(kind, view.exit)}</button>
     </div>
   {/if}
 </div>
@@ -390,13 +419,15 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
     background: var(--bg-secondary);
     border-top: 1px solid var(--border-primary);
     border-left: 3px solid var(--accent);
     color: var(--text-primary);
-    font-size: 12px;
+    font-size: var(--font-size-s);
+    max-height: 100%;
+    overflow: auto;
   }
 
   .notice.signal,
@@ -407,52 +438,42 @@
 
   .notice p {
     margin: 0;
-    flex: 1;
+    flex: 1 1 8rem;
     overflow-wrap: anywhere;
   }
 
   .detail {
     color: var(--text-secondary);
-    margin-left: 6px;
-  }
-
-  .notice button {
-    background: var(--bg-hover);
-    border: 1px solid var(--border-primary);
-    color: var(--text-primary);
-    padding: 4px 12px;
-    border-radius: 4px;
-    cursor: pointer;
-    font: inherit;
+    margin-left: var(--space-2);
   }
 
   .terminal-search-bar {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: var(--space-2);
+    right: var(--space-2);
+    max-width: calc(100% - 2 * var(--space-2));
     z-index: 20;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
-    background: var(--bg-secondary, #1e222b);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.15));
-    border-radius: 6px;
-    padding: 4px 6px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    gap: var(--space-1);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-m);
+    padding: var(--space-1) var(--space-2);
+    box-shadow: var(--shadow-lg);
   }
 
   .search-input {
-    background: var(--bg-primary, #14171d);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
-    color: var(--text-primary, #ffffff);
-    padding: 4px 8px;
-    border-radius: 4px;
-    font-size: 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-primary);
+    color: var(--text-primary);
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-s);
+    font: inherit;
+    font-size: var(--font-size-s);
     width: 160px;
-  }
-
-  .search-input:focus {
-    border-color: var(--accent-primary, #6366f1);
+    min-width: 0;
   }
 
   .search-btn {
@@ -461,65 +482,22 @@
     justify-content: center;
     background: transparent;
     border: 1px solid transparent;
-    color: var(--text-secondary, #94a3b8);
+    color: var(--text-secondary);
     cursor: pointer;
-    border-radius: 4px;
+    border-radius: var(--radius-s);
     width: 24px;
     height: 24px;
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     padding: 0;
   }
 
   .search-btn:hover {
-    background: var(--bg-primary, rgba(255, 255, 255, 0.1));
-    color: var(--text-primary, #ffffff);
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
   .search-btn.toggle-btn.active {
-    background: var(--accent-primary, #6366f1);
-    color: #ffffff;
-  }
-
-  .search-btn.close-search {
-    font-size: 16px;
-  }
-
-  .terminal-quick-actions {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    z-index: 5;
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    background: var(--bg-secondary, rgba(20, 24, 33, 0.85));
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-    border-radius: 6px;
-    padding: 2px 4px;
-    opacity: 0.25;
-  }
-
-  .terminal-quick-actions:hover,
-  .terminal-quick-actions:focus-within {
-    opacity: 1;
-  }
-
-  .quick-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: transparent;
-    border: none;
-    color: var(--text-secondary, #94a3b8);
-    cursor: pointer;
-    border-radius: 4px;
-    width: 22px;
-    height: 22px;
-    font-size: 12px;
-  }
-
-  .quick-btn:hover {
-    background: var(--bg-primary, rgba(255, 255, 255, 0.12));
-    color: var(--text-primary, #ffffff);
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 </style>

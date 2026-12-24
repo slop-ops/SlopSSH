@@ -126,9 +126,7 @@ pub fn create_tray(app: &AppHandle) -> Result<(), tauri::Error> {
                     let _ = window.set_focus();
                 }
             }
-            "tray_quit" => {
-                app.exit(0);
-            }
+            "tray_quit" => crate::quit::request(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

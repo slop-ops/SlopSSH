@@ -27,7 +27,7 @@
     {#each attempts as attempt (attempt.attemptId)}
       <li>
         <span role="status">{t('routes.connectingTo', { name: names[attempt.sessionId] ?? '…' })}</span>
-        <button onclick={() => sshCancelConnect(attempt.sessionId)}>{t('routes.cancelConnection')}</button>
+        <button type="button" class="btn" onclick={() => sshCancelConnect(attempt.sessionId)}>{t('routes.cancelConnection')}</button>
       </li>
     {/each}
   </ul>
@@ -60,5 +60,4 @@
     animation: appear 0s 0.8s forwards;
   }
   @keyframes appear { to { visibility: visible; } }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 </style>

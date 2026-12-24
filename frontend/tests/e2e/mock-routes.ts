@@ -58,9 +58,11 @@ mockIPC(async (command, args) => {
       const attemptId = values.attemptId as string
       if (routes.connect === 'hang') {
         await new Promise<void>((resolve) => { abandon = resolve })
+        await emit(`ssh-connection-phase-${attemptId}`, 'cancelled')
         throw 'SSH connection cancelled'
       }
       if (routes.connect === 'challenge' && !(await challenge(attemptId))) {
+        await emit(`ssh-connection-phase-${attemptId}`, 'cancelled')
         throw 'Sign-in to deploy@target.invalid:2222 was cancelled'
       }
       return { session_id: values.sessionId, host_key_status: 'matched', host_key_fingerprint: null }

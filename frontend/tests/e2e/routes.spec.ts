@@ -68,11 +68,14 @@ test('answers several rounds of challenges with echo as each prompt asks', async
 
 test('Escape cancels a challenge without sending what was typed', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('button', { name: /Test host/ }).first().click()
+  const connect = page.getByRole('button', { name: /Test host/ }).first()
+  await connect.click()
   const dialog = page.getByRole('dialog', { name: 'Additional sign-in step' })
   await dialog.getByLabel('PIN:').fill('typed but not sent')
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
+  // Focus goes back to where the connection was asked for, not to the page.
+  await expect(connect).toBeFocused()
   await expect(page.getByText('Sign-in to deploy@target.invalid:2222 was cancelled')).toBeVisible()
   expect(await calls(page, 'answer_auth_challenge')).toEqual([{ id: 'first', answers: null, save: false }])
 })

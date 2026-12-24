@@ -7,7 +7,6 @@ import { appCommands, type AppHost } from '$lib/commands/app'
 import { terminalCommands } from '$lib/commands/terminal'
 import { createKeyRouter, type KeyScope } from '$lib/commands/keyboard'
 import { MENU_COMMANDS, handleMenuEvent } from '$lib/commands/menu'
-import { createClosedTabs, cycleTab, focusedTabId, selectTab, type PaneState } from '$lib/commands/tabs'
 import { filterCommands } from '$lib/commands/palette'
 import { registerTerminal } from '$lib/terminal/active'
 import { applyOverrides, bindingsFor, findCollisions } from '$lib/utils/shortcuts'
@@ -21,8 +20,8 @@ afterEach(() => {
 
 function fakeHost(overrides: Partial<Record<keyof AppHost, unknown>> = {}) {
   const values: Record<string, unknown> = {
-    hasRemoteWorkspace: false, tabCount: 3, workspaceCount: 2, splitMode: 'none',
-    focusedPane: 'primary', view: 'terminal', canReopenTab: false,
+    onHost: false, tabCount: 3, paneCount: 1, view: 'terminal', canReopenTab: false,
+    hasNeighbor: false, canResize: false, canReconnect: false, canDisconnect: false,
   }
   const calls: unknown[][] = []
   const spies = new Map<string, unknown>()
@@ -30,7 +29,10 @@ function fakeHost(overrides: Partial<Record<keyof AppHost, unknown>> = {}) {
     get: (_, name: string) => {
       if (!spies.has(name)) {
         spies.set(name, (...args: unknown[]) => {
-          if (name in overrides) return overrides[name as keyof AppHost]
+          if (name in overrides) {
+            const value = overrides[name as keyof AppHost]
+            return typeof value === 'function' ? value(...args) : value
+          }
           if (name in values) return values[name]
           calls.push([name, ...args])
         })
@@ -75,7 +77,9 @@ function press(router: ReturnType<typeof createKeyRouter>, combo: string, scope 
 
 describe('default bindings', () => {
   it('leave shell editing and control keys to the shell', () => {
-    const { host, calls } = fakeHost({ hasRemoteWorkspace: true, splitMode: 'vertical' })
+    const { host, calls } = fakeHost({
+      onHost: true, paneCount: 2, hasNeighbor: true, canResize: true, canReconnect: true, canDisconnect: true,
+    })
     const terminal = registerAll(host)
     const router = createKeyRouter()
     for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
@@ -99,14 +103,23 @@ describe('default bindings', () => {
     }
     expect(terminal.copy).toHaveBeenCalledTimes(1)
     expect(terminal.paste).toHaveBeenCalledTimes(1)
-    expect(calls).toEqual([['closeActiveTab'], ['newLocalTab']])
+    expect(calls).toEqual([['closeTab'], ['newLocalTab']])
   })
 
   it('open the new tab on the current host when there is one', () => {
-    const { host, calls } = fakeHost({ hasRemoteWorkspace: true })
+    const { host, calls } = fakeHost({ onHost: true })
     registerAll(host)
     press(createKeyRouter(), 'Ctrl+Shift+T')
-    expect(calls).toEqual([['newSshTab']])
+    expect(calls).toEqual([['newHostTab']])
+  })
+
+  it('select a tab by number only when it exists', () => {
+    const { host, calls } = fakeHost()
+    registerAll(host)
+    const router = createKeyRouter()
+    expect(press(router, 'Alt+2').claimed).toBe(true)
+    expect(press(router, 'Alt+5').claimed).toBe(false)
+    expect(calls).toEqual([['selectTab', 1]])
   })
 
   it('cycle tabs both ways only when there is somewhere to go', () => {
@@ -136,30 +149,52 @@ describe('default bindings', () => {
 })
 
 describe('pane and view commands', () => {
-  const names = ['pane.focusLeft', 'pane.focusRight', 'pane.focusUp', 'pane.resizeLeft', 'pane.resizeUp']
+  const names = ['pane.focusLeft', 'pane.focusRight', 'pane.moveLeft', 'pane.resizeLeft', 'pane.resizeUp']
+  const sideBySide = {
+    paneCount: 2,
+    hasNeighbor: (direction: string) => direction === 'left',
+    canResize: (direction: string) => direction === 'left' || direction === 'right',
+  }
 
-  it('are enabled only for the split they apply to', () => {
-    const { host, calls } = fakeHost({ hasRemoteWorkspace: true, splitMode: 'vertical', focusedPane: 'secondary' })
+  it('are enabled only where there is a pane or divider that way', () => {
+    const { host, calls } = fakeHost(sideBySide)
     registerAll(host)
-    expect(names.map((id) => dispatch(id, 'palette'))).toEqual([true, false, false, true, false])
-    expect(calls).toEqual([['focusPane', 'primary'], ['resizeSplit', -5]])
+    expect(names.map((id) => dispatch(id, 'palette'))).toEqual([true, false, true, true, false])
+    expect(calls).toEqual([['focusPane', 'left'], ['movePane', 'left'], ['resizePane', 'left']])
   })
 
   it('leave the keys to the shell without a split', () => {
-    const { host, calls } = fakeHost({ hasRemoteWorkspace: true })
+    const { host, calls } = fakeHost()
     registerAll(host)
     const router = createKeyRouter()
-    expect(press(router, 'Ctrl+Shift+ArrowLeft').claimed).toBe(false)
-    expect(press(router, 'Alt+Shift+ArrowLeft').claimed).toBe(false)
+    for (const combo of ['Ctrl+Shift+ArrowLeft', 'Alt+Shift+ArrowLeft', 'Ctrl+Alt+Shift+ArrowLeft', 'Ctrl+Shift+Enter']) {
+      expect(press(router, combo).claimed, combo).toBe(false)
+    }
     expect(calls).toEqual([])
   })
 
   it('toggle back to the terminal from the key but not from a menu', () => {
-    const { host, calls } = fakeHost({ hasRemoteWorkspace: true, view: 'files' })
+    const { host, calls } = fakeHost({ view: 'files' })
     registerAll(host)
     dispatch('view.files', 'menu')
     dispatch('view.files', 'key')
     expect(calls).toEqual([['showView', 'files'], ['showView', 'terminal']])
+  })
+
+  it('register every id of the shell contract', () => {
+    registerAll(fakeHost().host)
+    const ids = new Set(listCommands().map((command) => command.id))
+    const sides = ['Left', 'Right', 'Up', 'Down']
+    const contract = [
+      'tab.newLocal', 'tab.newSsh', 'tab.next', 'tab.prev', 'tab.reopen', 'tab.close',
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `tab.select${n}`),
+      'pane.splitRight', 'pane.splitDown', 'pane.equalize', 'pane.zoom', 'pane.close',
+      ...sides.map((side) => `pane.focus${side}`), ...sides.map((side) => `pane.resize${side}`),
+      'view.terminal', 'view.files', 'view.tools', 'view.toggleSidebar',
+      'app.palette', 'app.settings', 'app.newSession', 'app.import', 'app.fullscreen',
+      ...['copy', 'paste', 'search', 'clear', 'zoomIn', 'zoomOut', 'zoomReset'].map((n) => `terminal.${n}`),
+    ]
+    expect(contract.filter((id) => !ids.has(id))).toEqual([])
   })
 })
 
@@ -242,7 +277,7 @@ describe('menu', () => {
     handleMenuEvent('close_tab', actions())
     handleMenuEvent('local_terminal', actions())
     handleMenuEvent('unknown', actions())
-    expect(calls).toEqual([['closeActiveTab'], ['newLocalTab']])
+    expect(calls).toEqual([['closeTab'], ['newLocalTab']])
   })
 
   it('pastes into a focused field instead of a terminal', () => {
@@ -274,46 +309,6 @@ describe('menu', () => {
     registerAll(fakeHost().host)
     const known = listCommands().map((command) => command.id)
     for (const id of Object.values(MENU_COMMANDS)) expect(known).toContain(id)
-  })
-})
-
-describe('tab cycling', () => {
-  const state = (split: PaneState['splitMode'] = 'none'): PaneState => ({
-    tabs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
-    activeTabId: 'a',
-    splitMode: split,
-    splitActivePane: 'primary',
-    splitActiveTabId: split === 'none' ? '' : 'b',
-  })
-
-  it('wraps in both directions', () => {
-    const tabs = state()
-    cycleTab(tabs, -1)
-    expect(tabs.activeTabId).toBe('c')
-    cycleTab(tabs, 1)
-    expect(tabs.activeTabId).toBe('a')
-  })
-
-  it('moves focus between split panes instead of showing a tab twice', () => {
-    const tabs = state('vertical')
-    cycleTab(tabs, 1)
-    expect([tabs.activeTabId, tabs.splitActiveTabId, focusedTabId(tabs)]).toEqual(['a', 'b', 'b'])
-    cycleTab(tabs, 1)
-    expect([tabs.activeTabId, tabs.splitActiveTabId, focusedTabId(tabs)]).toEqual(['a', 'c', 'c'])
-    selectTab(tabs, 'a')
-    expect(focusedTabId(tabs)).toBe('a')
-  })
-
-  it('reopens the newest closed tab whose workspace still exists', () => {
-    const closed = createClosedTabs(2)
-    closed.push({ sessionId: 'x', title: '1' })
-    closed.push({ sessionId: '__local__', title: '2' })
-    closed.push({ sessionId: 'gone', title: '3' })
-    const exists = (id: string) => id !== 'gone'
-    expect(closed.pop(exists)?.title).toBe('2')
-    // The first entry fell off the two-entry limit.
-    expect(closed.has(exists)).toBe(false)
-    expect(closed.pop(exists)).toBeUndefined()
   })
 })
 

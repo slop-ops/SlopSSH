@@ -176,6 +176,19 @@ export function splitLeaf(
   return { ...tab, root, focusedLeafId: leaf.id, zoomedLeafId: null }
 }
 
+/** Same layout and panes under new ids, so that the copy gets its own terminals. */
+export function cloneTab(tab: Tab, ids: IdFactory = newId): Tab {
+  let focusedLeafId = ''
+  const copy = (node: PaneNode): PaneNode => {
+    if (node.type === 'split') return { ...node, id: ids(), first: copy(node.first), second: copy(node.second) }
+    const leaf = { ...node, id: ids(), terminalId: ids() }
+    if (node.id === tab.focusedLeafId) focusedLeafId = leaf.id
+    return leaf
+  }
+  const root = copy(tab.root)
+  return { id: ids(), title: tab.title, root, focusedLeafId, zoomedLeafId: null }
+}
+
 /** Closes a leaf into its sibling. Returns `null` when it was the last one. */
 export function closeLeaf(tab: Tab, leafId: string): Tab | null {
   if (!findLeaf(tab.root, leafId)) return tab

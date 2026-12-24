@@ -7,8 +7,11 @@
 
   /** Opens as a modal and puts the focus on the first field. */
   function modal(dialog: HTMLDialogElement) {
+    const opener = document.activeElement as HTMLElement | null
     dialog.showModal()
     dialog.querySelector<HTMLElement>('input:not([type="checkbox"]), button.primary')?.focus()
+    // Removing an open dialog drops the focus: give it back.
+    return () => opener?.focus()
   }
 
   async function answer(id: string, answers: string[] | null, save = false) {

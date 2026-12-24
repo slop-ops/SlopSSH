@@ -51,7 +51,8 @@
     "expandSidebar": "Expand sidebar",
     "switchToLight": "Switch to light theme",
     "switchToDark": "Switch to dark theme",
-    "openSettings": "Open settings"
+    "openSettings": "Open settings",
+    "fileBrowser": "File browser"
   },
   "sessionTab": {
     "reconnecting": "Reconnecting...",
@@ -382,7 +383,8 @@
       "connecting": "Connecting…",
       "live": "Connected",
       "exited": "Exited",
-      "lost": "Connection lost"
+      "lost": "Connection lost",
+      "failed": "Failed"
     },
     "notice": {
       "corrupt": "The saved layout was damaged and has been set aside.",
@@ -509,7 +511,16 @@
       "terminalClear": "Clear scrollback",
       "terminalZoomIn": "Zoom in",
       "terminalZoomOut": "Zoom out",
-      "terminalZoomReset": "Reset zoom"
+      "terminalZoomReset": "Reset zoom",
+      "tabDuplicate": "Duplicate tab",
+      "paneZoom": "Zoom pane",
+      "paneMoveLeft": "Move pane left",
+      "paneMoveRight": "Move pane right",
+      "paneMoveUp": "Move pane up",
+      "paneMoveDown": "Move pane down",
+      "paneMoveToNewTab": "Move pane to new tab",
+      "paneReconnect": "Connect or reconnect pane",
+      "hostDisconnect": "Disconnect host"
     },
     "terminal": {
       "localShell": "Local shell",
@@ -567,6 +578,129 @@
       "conflicts": "Also used by: {commands}",
       "shellKey": "Shells will no longer receive this key."
     }
+  },
+  "shell": {
+    "announce": {
+      "connecting": "Connecting to {host}",
+      "connected": "Connected to {host}",
+      "lost": "Connection to {host} lost",
+      "closed": "Disconnected from {host}",
+      "cancelled": "Connection to {host} cancelled",
+      "failed": "Could not connect to {host}",
+      "stillConnected": "Still connected to {host}. Disconnect ends the connection."
+    },
+    "limit": {
+      "panes": "This tab cannot hold more panes.",
+      "tabs": "No more tabs can be opened."
+    },
+    "unsafePath": "This folder name cannot be typed safely into a shell.",
+    "status": {
+      "label": "Status",
+      "noTarget": "No terminal",
+      "connected": "Connected",
+      "connecting": "Connecting…",
+      "lost": "Connection lost",
+      "offline": "Not connected",
+      "failed": "Connection failed",
+      "local": "Local shell",
+      "target": "Target",
+      "unsaved": "Unsaved files: {count}"
+    },
+    "actions": {
+      "connect": "Connect",
+      "reconnect": "Reconnect",
+      "disconnect": "Disconnect",
+      "cancel": "Cancel",
+      "retry": "Try again",
+      "open": "Open shell"
+    },
+    "rail": {
+      "newFolder": "New folder",
+      "createFolder": "Create folder",
+      "localActions": "Local shell actions",
+      "hostActions": "Host actions",
+      "open": "Go to terminal",
+      "newTab": "New tab",
+      "splitRight": "Split right",
+      "splitDown": "Split down",
+      "forget": "Forget saved credentials",
+      "moveTo": "Move to {folder}",
+      "delete": "Delete saved host…",
+      "unsaved": "Unsaved: {name}",
+      "expand": "Expand sidebar",
+      "hide": "Hide sidebar",
+      "show": "Show sidebar",
+      "matches": "Matching hosts: {count}",
+      "addHost": "Add session"
+    },
+    "confirm": {
+      "deleteTitle": "Delete saved host?",
+      "delete": "{name} will be removed from your saved hosts. Nothing on the server changes.",
+      "deleteUnsaved": "Unsaved changes to {path} will be discarded.",
+      "disconnectTitle": "Disconnect {host}?",
+      "disconnect": "Open panes on this connection: {count}. Port forwards in use: {forwards}. Shells end, and transfers and forwards for this host stop."
+    },
+    "tabs": {
+      "label": "Tabs",
+      "new": "New tab",
+      "close": "Close tab",
+      "actions": "Tab actions",
+      "more": "More actions",
+      "lost": "connection lost",
+      "unsaved": "unsaved changes",
+      "views": "View",
+      "newOnHost": "New tab on {host}",
+      "newSession": "New saved host…"
+    },
+    "pane": {
+      "offline": "Not connected to {host}.",
+      "closed": "The connection to {host} is closed.",
+      "lost": "The connection to {host} was lost. Scrollback is kept.",
+      "notRunning": "This shell is not running.",
+      "actions": "Pane actions: {host}",
+      "move": "Drop to move the pane here",
+      "moveToTab": "Move to tab: {title}",
+      "menu": "Pane menu"
+    },
+    "empty": {
+      "title": "No open terminals",
+      "hint": "Open a local shell, connect to a saved host, or import your SSH configuration.",
+      "local": "Local shell",
+      "connect": "Connect",
+      "import": "Import"
+    },
+    "hosts": {
+      "local": "Files and tools work on a saved host. The focused pane is a local shell.",
+      "none": "No host is connected. Connect to one from the session list.",
+      "pick": "Connected hosts",
+      "offline": "Not connected to {host}.",
+      "opening": "Opening file transfer…"
+    },
+    "snippets": {
+      "sendTo": "Send to: {host}",
+      "noTarget": "No terminal focused",
+      "noTerminal": "Focus a running terminal before sending a snippet.",
+      "add": "Add snippet",
+      "close": "Close snippets",
+      "edit": "Edit snippet",
+      "remove": "Delete snippet",
+      "failed": "The snippet could not be saved or deleted: {error}"
+    },
+    "quit": {
+      "title": "Quit SlopSSH?",
+      "files": "These files have unsaved changes that will be lost:",
+      "file": "{host}: {path}",
+      "transfers": "Unfinished transfers that will be interrupted: {count}",
+      "keepEditing": "Keep editing",
+      "keepOpen": "Keep SlopSSH open",
+      "discard": "Quit and discard changes",
+      "anyway": "Quit anyway"
+    },
+    "toast": {
+      "region": "Notifications",
+      "dismiss": "Dismiss notification"
+    },
+    "closeSettings": "Close settings"
   },
   "routes": {
     "authTitle_password": "Password required",

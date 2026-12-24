@@ -6,12 +6,14 @@
   } from '$lib/stores/host-key.svelte'
 
   const prompt = $derived(currentHostKeyPrompt())
-  let dialog: HTMLDialogElement | undefined = $state()
   let error = $state('')
 
-  $effect(() => {
-    if (dialog && !dialog.open) dialog.showModal()
-  })
+  function modal(dialog: HTMLDialogElement) {
+    const opener = document.activeElement as HTMLElement | null
+    dialog.showModal()
+    // Removing an open dialog drops the focus: give it back.
+    return () => opener?.focus()
+  }
 
   async function answer(id: string, decision: HostKeyDecision) {
     error = ''
@@ -27,7 +29,7 @@
   {@const { id, question } = prompt}
   {#key id}
     <dialog
-      bind:this={dialog}
+      {@attach modal}
       aria-labelledby="host-key-title"
       oncancel={(event) => {
         event.preventDefault()

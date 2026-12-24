@@ -3,11 +3,14 @@ name = "slopssh-tauri"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "SlopSSH Tauri application"
 
 [features]
 # A transport comparison for scripts/native; never enabled in a release.
 ipc-bench = []
+# Preview Wasm plugin runtime, IPC and settings UI. Off by default.
+plugins = ["slopssh-core/plugins"]
 
 [dependencies]
 slopssh-core = { path = "../slopssh-core" }

@@ -1,0 +1,11 @@
+id = "hello"
+name = "Hello"
+version = "0.1.0"
+abi_version = 1
+description = "Says hello when a saved profile connects."
+permissions = ["notifications", "connection-events"]
+events = ["connection"]
+
+[[commands]]
+id = "greet"
+title = "Say hello"

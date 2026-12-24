@@ -12,9 +12,11 @@ use tokio::sync::{mpsc, watch};
 use super::connection::{ClientHandler, SshError};
 use crate::terminal::{ExitReason, Input, LATENCY, TerminalControl, TerminalExit, input_queue};
 
-/// Output kept while the frontend is behind. russh replenishes the SSH window on
-/// receipt, so once this is full the whole connection waits for the frontend.
+/// Output kept while the frontend is behind. Once this is full the channel is no
+/// longer read, so its SSH window closes and only this shell waits.
 const BACKLOG_LIMIT: usize = 8 * 1024 * 1024;
+/// The most output delivered at once. russh joins packets that arrive together.
+const MAX_PIECE: usize = 32 * 1024;
 
 #[cfg(unix)]
 pub(crate) type X11 = Option<Arc<super::x11::X11Display>>;
@@ -110,6 +112,8 @@ async fn request_shell(
 
     #[cfg(unix)]
     if let Some(display) = x11 {
+        // Before the request, so that no channel it causes can arrive first.
+        display.mark_requested();
         channel
             .request_x11(
                 false,
@@ -251,7 +255,9 @@ async fn forward_output(
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                     tracing::trace!(target: LATENCY, bytes = data.len(), "output receipt");
                     buffered += data.len();
-                    backlog.push_back((Vec::from(data), Instant::now()));
+                    let received = Instant::now();
+                    // Pausing takes effect between pieces, so none may be large.
+                    backlog.extend(data.chunks(MAX_PIECE).map(|piece| (piece.to_vec(), received)));
                 }
                 Some(ChannelMsg::ExitStatus { exit_status }) => {
                     exit.reason = ExitReason::Exited;

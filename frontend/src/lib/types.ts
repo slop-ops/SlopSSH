@@ -148,40 +148,6 @@ export interface PortForwardRule {
   direction: ForwardDirection
 }
 
-export type PluginCapability =
-  | 'execute_command'
-  | 'read_setting'
-  | 'show_notification'
-  | 'on_session_connect'
-  | 'on_session_disconnect'
-  | 'render_panel'
-
-export type PanelContentType = 'html' | 'json' | 'markdown' | 'text'
-
-export interface PluginManifest {
-  id: string
-  name: string
-  version: string
-  description: string | null
-  author: string | null
-  capabilities: PluginCapability[]
-}
-
-export interface PluginInfo extends PluginManifest {
-  enabled: boolean
-}
-
-export interface PluginPanel {
-  title: string
-  content_type: PanelContentType
-  content: string
-}
-
-export interface PluginEvent {
-  event_type: string
-  payload: unknown
-}
-
 export interface SshKeyInfo {
   path: string
   name: string

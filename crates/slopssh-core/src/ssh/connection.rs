@@ -5,6 +5,7 @@
 //! is not counted against it, and dropping the returned future closes every
 //! socket and ends every task it started.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use russh::keys::ssh_key;
+use russh::keys::{PublicKeyOrCertificate, ssh_key};
 use russh::*;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -324,7 +325,6 @@ pub struct ClientHandler {
     waiting_for_user: watch::Sender<bool>,
     established: watch::Receiver<bool>,
     pub(crate) hop: Option<usize>,
-    accepted_key: Option<ssh_key::PublicKey>,
     /// Dropped with the connection task, which tells watchers the transport ended.
     alive: Arc<tokio::sync::watch::Sender<()>>,
     /// Shared map for remote (-R) port forwarding routes.
@@ -359,7 +359,6 @@ impl ClientHandler {
             waiting_for_user: watch::Sender::new(false),
             established: watch::channel(true).1,
             hop: None,
-            accepted_key: None,
             alive: Arc::default(),
             remote_forwards,
             #[cfg(unix)]
@@ -377,10 +376,20 @@ impl ClientHandler {
 impl client::Handler for ClientHandler {
     type Error = russh::Error;
 
+    /// Runs for the first key exchange only. On later rekeys russh's default
+    /// accepts the same key and closes the connection on any other.
     async fn check_server_key(
         &mut self,
-        server_public_key: &ssh_key::PublicKey,
+        server_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        // No certificate algorithm is offered and there is no CA to check one against.
+        let PublicKeyOrCertificate::PublicKey {
+            key: server_public_key,
+            ..
+        } = server_key
+        else {
+            return Ok(false);
+        };
         let progress = self.progress.take();
         report(progress.as_ref(), ConnectionPhase::Verifying);
         let Some(fingerprint) = compute_fingerprint(server_public_key) else {
@@ -409,9 +418,6 @@ impl client::Handler for ClientHandler {
                 ))),
             ),
             Ok(HostKeyStatus::Trusted) => (HostKeyStatus::Trusted, None),
-            Ok(HostKeyStatus::Unknown) if self.accepted_key.as_ref() == Some(server_public_key) => {
-                (HostKeyStatus::Trusted, None)
-            }
             Ok(HostKeyStatus::Unknown) => {
                 let question = HostKeyQuestion {
                     host: self.host.clone(),
@@ -463,10 +469,6 @@ impl client::Handler for ClientHandler {
             }
         };
         let approved = error.is_none();
-        if approved {
-            self.accepted_key = Some(server_public_key.clone());
-            self.host_key_prompt = None;
-        }
         let status_label = format!("{status:?}");
         self.host_key_status = status;
         *self.host_key_check.lock().await = HostKeyCheckResult {
@@ -477,6 +479,7 @@ impl client::Handler for ClientHandler {
         Ok(approved)
     }
 
+    // Every other kind of server-opened channel is refused by russh's defaults.
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
         channel: Channel<client::Msg>,
@@ -484,19 +487,21 @@ impl client::Handler for ClientHandler {
         connected_port: u32,
         _originator_address: &str,
         _originator_port: u32,
+        reply: client::ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         let key = (connected_address.to_string(), connected_port);
         let target = self.remote_forwards.lock().await.get(&key).cloned();
         match target {
             Some(target) => {
+                reply.accept().await;
                 tokio::spawn(target.serve(channel, self.closed_signal()));
             }
-            // Not ours, or stopped a moment ago.
+            // Never requested, or stopped a moment ago.
             None => {
-                tokio::spawn(async move {
-                    let _ = channel.close().await;
-                });
+                reply
+                    .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
             }
         }
         Ok(())
@@ -508,19 +513,23 @@ impl client::Handler for ClientHandler {
         channel: Channel<client::Msg>,
         _originator_address: &str,
         _originator_port: u32,
+        reply: client::ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         match &self.x11_display {
-            Some(display) => super::x11::X11Forwarder::spawn_forward(
-                channel,
-                display.clone(),
-                self.closed_signal(),
-            ),
-            // The server opened a channel nobody asked for.
-            None => {
-                tokio::spawn(async move {
-                    let _ = channel.close().await;
-                });
+            Some(display) if display.is_requested() => {
+                reply.accept().await;
+                super::x11::X11Forwarder::spawn_forward(
+                    channel,
+                    display.clone(),
+                    self.closed_signal(),
+                );
+            }
+            // No shell of this connection asked for X11.
+            _ => {
+                reply
+                    .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
             }
         }
         Ok(())
@@ -674,29 +683,99 @@ impl Route<'_> {
     }
 }
 
-fn client_config(options: &ConnectionOptions) -> client::Config {
-    let preferred = if options.enable_compression {
-        russh::Preferred {
-            compression: std::borrow::Cow::Owned(vec![
-                russh::compression::ZLIB,
-                russh::compression::ZLIB_LEGACY,
-                russh::compression::NONE,
-            ]),
-            ..Default::default()
-        }
+/// The key exchanges offered, most preferred first. Spelled out so that a russh
+/// upgrade cannot change them unnoticed.
+const KEX_ORDER: &[kex::Name] = &[
+    kex::MLKEM768X25519_SHA256,
+    kex::CURVE25519,
+    kex::CURVE25519_PRE_RFC_8731,
+    kex::DH_GEX_SHA256,
+    kex::DH_G18_SHA512,
+    kex::DH_G17_SHA512,
+    kex::DH_G16_SHA512,
+    kex::DH_G15_SHA512,
+    kex::DH_G14_SHA256,
+    kex::EXTENSION_SUPPORT_AS_CLIENT,
+    kex::EXTENSION_SUPPORT_AS_SERVER,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+];
+
+/// The host key types accepted, most preferred first: those that
+/// `known_hosts` entries can be written for.
+const HOST_KEY_ORDER: &[ssh_key::Algorithm] = &[
+    ssh_key::Algorithm::Ed25519,
+    ssh_key::Algorithm::Ecdsa {
+        curve: ssh_key::EcdsaCurve::NistP256,
+    },
+    ssh_key::Algorithm::Ecdsa {
+        curve: ssh_key::EcdsaCurve::NistP384,
+    },
+    ssh_key::Algorithm::Ecdsa {
+        curve: ssh_key::EcdsaCurve::NistP521,
+    },
+    ssh_key::Algorithm::Rsa {
+        hash: Some(ssh_key::HashAlg::Sha512),
+    },
+    ssh_key::Algorithm::Rsa {
+        hash: Some(ssh_key::HashAlg::Sha256),
+    },
+    ssh_key::Algorithm::Rsa { hash: None },
+];
+
+/// The ciphers offered, most preferred first. AES-GCM moves files about twice as
+/// fast as ChaCha20 where the processor does AES itself, and slower elsewhere.
+fn cipher_order(hardware_aes: bool) -> &'static [cipher::Name] {
+    const AES_FIRST: &[cipher::Name] = &[
+        cipher::AES_256_GCM,
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_CTR,
+        cipher::AES_192_CTR,
+        cipher::AES_128_CTR,
+    ];
+    const CHACHA_FIRST: &[cipher::Name] = &[
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_GCM,
+        cipher::AES_256_CTR,
+        cipher::AES_192_CTR,
+        cipher::AES_128_CTR,
+    ];
+    if hardware_aes {
+        AES_FIRST
     } else {
-        russh::Preferred::default()
-    };
-    client::Config {
-        // Keep-alives let an idle connection notice that its peer is gone.
-        keepalive_interval: options
-            .keep_alive_interval_secs
-            .filter(|seconds| *seconds > 0)
-            .map(Duration::from_secs),
-        keepalive_max: options.keep_alive_max_count as usize,
-        preferred,
-        ..Default::default()
+        CHACHA_FIRST
     }
+}
+
+fn hardware_aes() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return std::arch::is_x86_feature_detected!("aes")
+        && std::arch::is_x86_feature_detected!("pclmulqdq");
+    #[cfg(target_arch = "aarch64")]
+    return std::arch::is_aarch64_feature_detected!("aes");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    false
+}
+
+fn client_config(options: &ConnectionOptions) -> client::Config {
+    let mut config = client::Config::default();
+    config.preferred.kex = Cow::Borrowed(KEX_ORDER);
+    config.preferred.key = Cow::Borrowed(HOST_KEY_ORDER);
+    config.preferred.cipher = Cow::Borrowed(cipher_order(hardware_aes()));
+    if options.enable_compression {
+        config.preferred.compression = Cow::Borrowed(&[
+            russh::compression::ZLIB,
+            russh::compression::ZLIB_LEGACY,
+            russh::compression::NONE,
+        ]);
+    }
+    // Keep-alives let an idle connection notice that its peer is gone.
+    config.keepalive_interval = options
+        .keep_alive_interval_secs
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs);
+    config.keepalive_max = options.keep_alive_max_count as usize;
+    config
 }
 
 impl SshConnection {
@@ -897,18 +976,17 @@ mod tests {
         ] {
             let calls = Arc::new(AtomicUsize::new(0));
             let (client_io, server_io) = duplex(65_536);
-            let config = Arc::new(server::Config {
-                keys: vec![
-                    PrivateKey::new(
-                        KeypairData::Ed25519(Ed25519Keypair::from(Ed25519PrivateKey::from_bytes(
-                            &[42; 32],
-                        ))),
-                        "test fixture",
-                    )
-                    .unwrap(),
-                ],
-                ..Default::default()
-            });
+            let mut config = server::Config::default();
+            config.keys = vec![
+                PrivateKey::new(
+                    KeypairData::Ed25519(Ed25519Keypair::from(Ed25519PrivateKey::from_bytes(
+                        &[42; 32],
+                    ))),
+                    "test fixture",
+                )
+                .unwrap(),
+            ];
+            let config = Arc::new(config);
             let server_calls = calls.clone();
             let server = tokio::spawn(async move {
                 server::run_stream(config, server_io, TestServer(server_calls))
@@ -972,6 +1050,204 @@ mod tests {
             }
             server.abort();
         }
+    }
+
+    fn server_key() -> PrivateKey {
+        use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey, KeypairData};
+        PrivateKey::new(
+            KeypairData::Ed25519(Ed25519Keypair::from(Ed25519PrivateKey::from_bytes(
+                &[42; 32],
+            ))),
+            "test fixture",
+        )
+        .unwrap()
+    }
+
+    struct PasswordServer;
+
+    impl russh::server::Handler for PasswordServer {
+        type Error = russh::Error;
+
+        async fn auth_password(
+            &mut self,
+            _: &str,
+            _: &str,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::Accept)
+        }
+    }
+
+    /// Connects `handler` to an in-process server, trusting its key once, and
+    /// counts what the server sends.
+    async fn logged_in(
+        mut handler: ClientHandler,
+    ) -> (
+        client::Handle<ClientHandler>,
+        russh::server::Handle,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (prompts, received) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+        let asked = prompts.clone();
+        handler.known_hosts =
+            Some(std::env::temp_dir().join(format!("slopssh-test-{}", uuid::Uuid::new_v4())));
+        handler.host_key_prompt = Some(HostKeyPrompt(Arc::new(move |_| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { HostKeyDecision::TrustOnce })
+        })));
+        let (client_io, near) = tokio::io::duplex(65_536);
+        let (server_io, far) = tokio::io::duplex(65_536);
+        let ((mut near_read, mut near_write), (mut far_read, mut far_write)) =
+            (tokio::io::split(near), tokio::io::split(far));
+        tokio::spawn(async move { tokio::io::copy(&mut near_read, &mut far_write).await });
+        let counted = received.clone();
+        tokio::spawn(async move {
+            let mut buffer = [0; 4096];
+            while let Ok(read @ 1..) = far_read.read(&mut buffer).await {
+                counted.fetch_add(read, Ordering::SeqCst);
+                if near_write.write_all(&buffer[..read]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut config = russh::server::Config::default();
+        config.keys = vec![server_key()];
+        let (accepted, server) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let running = russh::server::run_stream(Arc::new(config), server_io, PasswordServer)
+                .await
+                .unwrap();
+            let _ = accepted.send(running.handle());
+            let _ = running.await;
+        });
+        let config = Arc::new(client_config(&ConnectionOptions::default()));
+        let mut handle = client::connect_stream(config, client_io, handler)
+            .await
+            .unwrap();
+        assert!(
+            handle
+                .authenticate_password("fixture", "fixture")
+                .await
+                .unwrap()
+                .success()
+        );
+        (handle, server.await.unwrap(), prompts, received)
+    }
+
+    #[tokio::test]
+    async fn only_channels_this_client_asked_for_are_accepted() {
+        let mut handler = ClientHandler::new("channels.invalid".into(), 22);
+        // A display is known, but no shell has asked for X11 yet.
+        let display = super::super::x11::X11Display::parse(":4093").map(Arc::new);
+        handler.x11_display = display.clone();
+        let (handle, server, _, _) = logged_in(handler).await;
+
+        let refused = |result: Result<Channel<russh::server::Msg>, russh::Error>| {
+            assert!(
+                matches!(result, Err(russh::Error::ChannelOpenFailure(_))),
+                "{:?}",
+                result.map(|channel| channel.id())
+            );
+        };
+        let x11 = || server.channel_open_x11("127.0.0.1", 1);
+        refused(x11().await);
+        refused(
+            server
+                .channel_open_forwarded_tcpip("localhost", 8080, "127.0.0.1", 1)
+                .await,
+        );
+        refused(server.channel_open_session().await);
+        refused(
+            server
+                .channel_open_direct_tcpip("localhost", 22, "127.0.0.1", 1)
+                .await,
+        );
+        refused(server.channel_open_forwarded_streamlocal("/socket").await);
+        refused(server.channel_open_agent().await);
+
+        #[cfg(unix)]
+        {
+            display.unwrap().mark_requested();
+            x11().await.unwrap();
+        }
+        assert!(!handle.is_closed());
+    }
+
+    #[tokio::test]
+    async fn a_rekey_with_the_same_host_key_does_not_ask_again() {
+        use std::sync::atomic::Ordering;
+
+        let handler = ClientHandler::new("rekey.invalid".into(), 22);
+        let (handle, _server, prompts, received) = logged_in(handler).await;
+        handle.send_ping().await.unwrap();
+
+        let before = received.load(Ordering::SeqCst);
+        handle.rekey_soon().await.unwrap();
+        // Only a new key exchange sends this much for an idle connection.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while received.load(Ordering::SeqCst) < before + 1024 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        handle.send_ping().await.unwrap();
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+    }
+
+    /// What is offered in the handshake. A russh upgrade that changes any of it
+    /// must fail here and be decided on.
+    #[test]
+    fn offered_algorithms_are_pinned() {
+        let preferred = client_config(&ConnectionOptions::default()).preferred;
+        let names = |names: Vec<&str>| names.join(",");
+        assert_eq!(
+            names(preferred.kex.iter().map(AsRef::as_ref).collect()),
+            "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org,\
+             diffie-hellman-group-exchange-sha256,diffie-hellman-group18-sha512,\
+             diffie-hellman-group17-sha512,diffie-hellman-group16-sha512,\
+             diffie-hellman-group15-sha512,diffie-hellman-group14-sha256,\
+             ext-info-c,ext-info-s,kex-strict-c-v00@openssh.com,kex-strict-s-v00@openssh.com"
+        );
+        for (hardware_aes, expected) in [
+            (
+                true,
+                "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr,aes192-ctr,\
+                 aes128-ctr",
+            ),
+            (
+                false,
+                "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr,aes192-ctr,\
+                 aes128-ctr",
+            ),
+        ] {
+            let order = cipher_order(hardware_aes);
+            assert_eq!(names(order.iter().map(AsRef::as_ref).collect()), expected);
+        }
+        assert_eq!(&*preferred.cipher, cipher_order(hardware_aes()));
+        assert_eq!(
+            names(preferred.mac.iter().map(AsRef::as_ref).collect()),
+            "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,\
+             hmac-sha2-512,hmac-sha2-256"
+        );
+        assert_eq!(
+            preferred
+                .key
+                .iter()
+                .map(ssh_key::Algorithm::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,\
+             rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+        );
+        assert!(preferred.host_key_certificates.is_empty());
+        assert_eq!(
+            names(preferred.compression.iter().map(AsRef::as_ref).collect()),
+            "none,zlib,zlib@openssh.com"
+        );
     }
 
     #[test]

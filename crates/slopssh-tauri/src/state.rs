@@ -9,7 +9,6 @@ use slopssh_core::credentials::CredentialCache;
 use slopssh_core::credentials::store::CredentialStore;
 use slopssh_core::file_transfer::engine::TransferEngine;
 use slopssh_core::local_terminal::LocalTerminalManager;
-use slopssh_core::plugin::host::PluginManager;
 use slopssh_core::session::folder::SessionFolder;
 use slopssh_core::session::store::SessionStore;
 use slopssh_core::ssh::port_forward::PortForwardManager;
@@ -40,7 +39,9 @@ pub struct AppState {
     pub transfer_engine: Arc<TransferEngine>,
     pub port_forward_manager: Mutex<PortForwardManager>,
     pub local_terminal: Arc<std::sync::Mutex<LocalTerminalManager>>,
-    pub plugin_manager: Mutex<PluginManager>,
+    /// Set during app setup.
+    #[cfg(feature = "plugins")]
+    pub plugins: std::sync::OnceLock<slopssh_core::plugin::PluginService>,
     pub credential_store: Mutex<CredentialStore>,
     #[allow(dead_code)]
     pub credential_cache: CredentialCache,
@@ -63,7 +64,8 @@ impl AppState {
             transfer_engine: Arc::new(transfer_engine),
             port_forward_manager: Mutex::new(PortForwardManager::new()),
             local_terminal: Arc::default(),
-            plugin_manager: Mutex::new(PluginManager::new()),
+            #[cfg(feature = "plugins")]
+            plugins: Default::default(),
         }
     }
 

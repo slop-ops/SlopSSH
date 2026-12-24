@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey, KeypairData};
-use russh::server::{self, Auth, Msg, Session};
-use russh::{Channel, ChannelId, Sig};
+use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session};
+use russh::{Channel, ChannelId, ChannelOpenFailure, Sig};
 use slopssh_core::session::info::SessionInfo;
 use slopssh_core::ssh::auth::AuthMethod;
 use slopssh_core::ssh::connection::{ConnectionOptions, HostKeyDecision, HostKeyPrompt, SshError};
@@ -56,17 +56,22 @@ impl server::Handler for Connection {
     async fn channel_open_session(
         &mut self,
         _: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _: &mut Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         if self.0.hold_opens.load(Ordering::SeqCst) {
             self.0.open_requested.notify_one();
             self.0.release_open.notified().await;
         }
         if self.0.open_channels.load(Ordering::SeqCst) >= self.0.max_channels {
-            return Ok(false);
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
         }
         self.0.open_channels.fetch_add(1, Ordering::SeqCst);
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     async fn channel_close(&mut self, _: ChannelId, _: &mut Session) -> Result<(), Self::Error> {
@@ -144,6 +149,7 @@ impl server::Handler for Connection {
             (Some("flood"), Some(bytes)) => {
                 let bytes: usize = bytes.parse().unwrap();
                 let handle = session.handle();
+                let state = self.0.clone();
                 tokio::spawn(async move {
                     let mut sent = 0;
                     while sent < bytes {
@@ -156,7 +162,9 @@ impl server::Handler for Connection {
                     }
                     let _ = handle.exit_status_request(channel, 0).await;
                     let _ = handle.eof(channel).await;
-                    let _ = handle.close(channel).await;
+                    if handle.close(channel).await.is_ok() {
+                        state.open_channels.fetch_sub(1, Ordering::SeqCst);
+                    }
                 });
                 return Ok(());
             }
@@ -179,6 +187,9 @@ impl server::Handler for Connection {
         }
         session.eof(channel)?;
         session.close(channel)?;
+        // russh drops the channel here and does not report the client's reply,
+        // which the OpenSSH fixture checks instead.
+        self.0.open_channels.fetch_sub(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -236,11 +247,10 @@ impl Server {
             "test fixture",
         )
         .unwrap();
-        let config = Arc::new(server::Config {
-            keys: vec![key],
-            window_size,
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        config.window_size = window_size;
+        let config = Arc::new(config);
         let state = Arc::new(ServerState {
             max_channels,
             ..Default::default()
@@ -736,7 +746,8 @@ async fn closing_or_disconnecting_during_an_open_leaves_no_channel() {
 
 #[tokio::test]
 async fn paused_output_resumes_byte_exact_and_leaves_siblings_responsive() {
-    const BYTES: usize = 5 * 1024 * 1024;
+    // More than the backlog and the SSH window hold, so the server has to wait.
+    const BYTES: usize = 16 * 1024 * 1024;
     let server = Server::start().await;
     let mut manager = SessionManager::new();
     connect(&mut manager, &server, "s").await;

@@ -266,7 +266,7 @@ fn backup_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(
         ".backup-{}",
-        chrono::Utc::now().format("%Y%m%dT%H%M%S%.6f")
+        jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.6f")
     ));
     path.with_file_name(name)
 }

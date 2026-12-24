@@ -1,39 +1,93 @@
-use std::collections::HashMap;
+//! IPC for the plugin preview. Compiled only with the `plugins` feature.
 
-use tauri::{Emitter, State};
+use std::path::PathBuf;
+
+use slopssh_core::plugin::{
+    CommandInfo, ConnectionState, Limits, Listing, PluginService, ServiceConfig,
+    safe_mode_requested,
+};
+use tauri::{Emitter, Manager, State};
 
 use crate::AppState;
 
-#[tauri::command]
-pub async fn plugin_list(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    tracing::debug!("plugin_list");
-    let plugin_manager = state.plugin_manager.lock().await;
-    let plugins: Vec<serde_json::Value> = plugin_manager
-        .list_plugins_full()
-        .iter()
-        .map(|p| {
-            serde_json::json!({
-                "id": p.manifest.id,
-                "name": p.manifest.name,
-                "version": p.manifest.version,
-                "description": p.manifest.description,
-                "author": p.manifest.author,
-                "capabilities": p.manifest.capabilities,
-                "enabled": p.enabled,
-            })
-        })
-        .collect();
-    Ok(serde_json::Value::Array(plugins))
+/// Starts the plugin thread. A failure leaves plugins unavailable and the rest
+/// of the app untouched.
+pub fn start_plugins(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let config_dir = match slopssh_core::config::paths::config_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            tracing::warn!(%error, "Plugins unavailable");
+            return;
+        }
+    };
+    let plugins_dir = std::env::var_os("SLOPSSH_PLUGIN_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config_dir.join("plugins"));
+    if let Err(error) = std::fs::create_dir_all(&plugins_dir) {
+        tracing::warn!(%error, "Could not create the plugin directory");
+    }
+    let config = ServiceConfig {
+        plugins_dir,
+        grants_file: config_dir.join("plugin_grants.json"),
+        safe_mode: safe_mode_requested(
+            std::env::args_os(),
+            std::env::var_os("SLOPSSH_PLUGIN_SAFE_MODE"),
+        ),
+        limits: Limits::default(),
+    };
+    let window = app.clone();
+    let started = PluginService::start(config, move |notification| {
+        if let Err(error) = window.emit("plugin-notification", &notification) {
+            tracing::warn!(%error, "Could not show a plugin notification");
+        }
+    });
+    match started {
+        Ok(service) => {
+            let _ = state.plugins.set(service);
+        }
+        Err(error) => tracing::warn!(%error, "Plugins unavailable"),
+    }
+}
+
+/// Tells subscribed plugins that a saved profile connected or disconnected.
+/// Core reduces the profile to a label without host or user name.
+pub async fn announce_connection(state: &AppState, session_id: &str, change: ConnectionState) {
+    let Some(service) = state.plugins.get() else {
+        return;
+    };
+    let store = state.session_store.lock().await;
+    if let Some(info) = super::ssh_cmds::find_session(store.root(), session_id) {
+        service.connection_changed(change, &info.name, &info.host, &info.username);
+    }
+}
+
+fn service<'a>(state: &'a State<'_, AppState>) -> Result<&'a PluginService, String> {
+    state
+        .plugins
+        .get()
+        .ok_or_else(|| "The plugin runtime is not available".to_string())
 }
 
 #[tauri::command]
-pub async fn plugin_discover(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    tracing::info!("plugin_discover");
-    let mut plugin_manager = state.plugin_manager.lock().await;
-    let discovered = plugin_manager
-        .discover_plugins()
-        .map_err(|e| e.to_string())?;
-    serde_json::to_value(&discovered).map_err(|e| e.to_string())
+pub async fn plugin_list(state: State<'_, AppState>) -> Result<Listing, String> {
+    service(&state)?.list().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn plugin_grant(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    content_hash: String,
+) -> Result<(), String> {
+    tracing::info!(plugin_id = %plugin_id, "plugin_grant");
+    service(&state)?
+        .grant(plugin_id, content_hash)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -43,104 +97,44 @@ pub async fn plugin_set_enabled(
     enabled: bool,
 ) -> Result<(), String> {
     tracing::info!(plugin_id = %plugin_id, enabled, "plugin_set_enabled");
-    let mut plugin_manager = state.plugin_manager.lock().await;
-    if plugin_manager.set_enabled(&plugin_id, enabled) {
-        Ok(())
-    } else {
-        Err(format!("Plugin '{}' not found", plugin_id))
-    }
+    service(&state)?
+        .set_enabled(plugin_id, enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn plugin_revoke(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
+    tracing::info!(plugin_id = %plugin_id, "plugin_revoke");
+    service(&state)?
+        .revoke(plugin_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn plugin_remove(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
     tracing::info!(plugin_id = %plugin_id, "plugin_remove");
-    let mut plugin_manager = state.plugin_manager.lock().await;
-    if plugin_manager.remove_plugin(&plugin_id) {
-        Ok(())
-    } else {
-        Err(format!("Plugin '{}' not found", plugin_id))
-    }
-}
-
-#[tauri::command]
-pub async fn plugin_get_setting(
-    state: State<'_, AppState>,
-    plugin_id: String,
-    key: String,
-) -> Result<Option<String>, String> {
-    tracing::debug!(plugin_id = %plugin_id, key = %key, "plugin_get_setting");
-    let mut plugin_manager = state.plugin_manager.lock().await;
-    Ok(plugin_manager.get_plugin_setting(&plugin_id, &key).await)
-}
-
-#[tauri::command]
-pub async fn plugin_set_setting(
-    state: State<'_, AppState>,
-    plugin_id: String,
-    key: String,
-    value: String,
-) -> Result<(), String> {
-    tracing::debug!(plugin_id = %plugin_id, key = %key, "plugin_set_setting");
-    let mut plugin_manager = state.plugin_manager.lock().await;
-    plugin_manager
-        .set_plugin_setting(&plugin_id, &key, &value)
-        .await;
-    plugin_manager
-        .save_settings_to_disk()
+    service(&state)?
+        .uninstall(plugin_id)
+        .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn plugin_get_all_settings(
-    state: State<'_, AppState>,
-    plugin_id: String,
-) -> Result<HashMap<String, String>, String> {
-    tracing::debug!(plugin_id = %plugin_id, "plugin_get_all_settings");
-    let mut plugin_manager = state.plugin_manager.lock().await;
-    Ok(plugin_manager.get_all_plugin_settings(&plugin_id).await)
+pub async fn plugin_commands(state: State<'_, AppState>) -> Result<Vec<CommandInfo>, String> {
+    service(&state)?.commands().await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn plugin_fire_event(
-    app: tauri::AppHandle,
+pub async fn plugin_run_command(
     state: State<'_, AppState>,
     plugin_id: String,
-    event_type: String,
-    payload: serde_json::Value,
+    command_id: String,
 ) -> Result<(), String> {
-    tracing::debug!(plugin_id = %plugin_id, event_type = %event_type, "plugin_fire_event");
-    let plugin_manager = state.plugin_manager.lock().await;
-    let event = slopssh_core::plugin::api::PluginEvent {
-        event_type: event_type.clone(),
-        payload: payload.clone(),
-    };
-    plugin_manager.fire_event(event);
-    let _ = app.emit(
-        &format!("plugin-event-{}", plugin_id),
-        serde_json::json!({
-            "pluginId": plugin_id,
-            "eventType": event_type,
-            "payload": payload,
-        }),
-    );
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn plugin_show_notification(
-    app: tauri::AppHandle,
-    plugin_id: String,
-    title: String,
-    body: String,
-) -> Result<(), String> {
-    tracing::debug!(plugin_id = %plugin_id, title = %title, "plugin_show_notification");
-    let _ = app.emit(
-        "plugin-notification",
-        serde_json::json!({
-            "pluginId": plugin_id,
-            "title": title,
-            "body": body,
-        }),
-    );
-    Ok(())
+    tracing::debug!(plugin_id = %plugin_id, command_id = %command_id, "plugin_run_command");
+    service(&state)?
+        .run_command(plugin_id, command_id)
+        .await
+        .map_err(|e| e.to_string())
 }

@@ -402,6 +402,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hashed_host_names_are_recognised() {
+        let key = |base64: &str| russh::keys::parse_public_key_base64(base64).unwrap();
+        let recorded = key("AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF");
+        let other = key("AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G1sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X");
+        let path = std::env::temp_dir().join(format!("slopssh-test-{}", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            "|1|O33ESRMWPVkMYIwJ1Uw+n877jTo=|nuuC5vEqXlEZ/8BXQR7m619W6Ak= ssh-ed25519 \
+             AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF\n",
+        )
+        .unwrap();
+        let verifier = HostKeyVerifier::load_from(path.clone()).unwrap();
+        let status = |host, key| verifier.verify_with_hashed_hosts(host, 22, key).unwrap();
+        assert_eq!(status("example.com", &recorded), HostKeyStatus::Trusted);
+        assert_eq!(status("example.com", &other), HostKeyStatus::Changed);
+        assert_eq!(status("example.org", &recorded), HostKeyStatus::Unknown);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn test_host_matches_simple() {
         assert!(HostKeyVerifier::host_matches(
             "example.com",

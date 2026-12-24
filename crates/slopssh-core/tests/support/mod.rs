@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, Status, StatusCode, Version,
+    Attrs, Data, ExtendedReply, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle,
+    Status, StatusCode, Version,
 };
 use sha2::{Digest, Sha256};
 use slopssh_core::file_transfer::endpoint::Result;
@@ -114,6 +115,8 @@ pub struct Faults {
     pub deny_setstat: bool,
     /// Returns at most this many bytes per read.
     pub short_read: Option<usize>,
+    /// Advertises `limits@openssh.com` with this read and write length.
+    pub request_limit: Option<u64>,
     gate: Option<(Op, u32, Arc<Gate>)>,
     pub log: Vec<String>,
 }
@@ -127,6 +130,7 @@ impl Default for Faults {
             deny_rename: false,
             deny_setstat: false,
             short_read: None,
+            request_limit: None,
             gate: None,
             log: Vec::new(),
         }
@@ -210,7 +214,7 @@ impl Connector for Server {
 
 pub struct Session {
     server: Server,
-    handles: HashMap<String, std::fs::File>,
+    handles: HashMap<SftpHandle, std::fs::File>,
     next: u64,
     written: u64,
 }
@@ -274,7 +278,7 @@ impl Session {
         }
     }
 
-    fn file(&mut self, handle: &str) -> std::result::Result<&mut std::fs::File, StatusCode> {
+    fn file(&mut self, handle: &SftpHandle) -> std::result::Result<&mut std::fs::File, StatusCode> {
         self.handles.get_mut(handle).ok_or(StatusCode::Failure)
     }
 }
@@ -299,6 +303,11 @@ impl russh_sftp::server::Handler for Session {
             version
                 .extensions
                 .insert("posix-rename@openssh.com".into(), "1".into());
+        }
+        if self.server.faults.lock().unwrap().request_limit.is_some() {
+            version
+                .extensions
+                .insert("limits@openssh.com".into(), "1".into());
         }
         Ok(version)
     }
@@ -331,12 +340,17 @@ impl russh_sftp::server::Handler for Session {
         }
         let file = options.open(filename).map_err(code)?;
         self.next += 1;
-        let handle = self.next.to_string();
+        // Handles are opaque bytes: these are not valid UTF-8.
+        let handle = SftpHandle::from(&[0xff, 0x00, self.next as u8]);
         self.handles.insert(handle.clone(), file);
         Ok(Handle { id, handle })
     }
 
-    async fn close(&mut self, id: u32, handle: String) -> std::result::Result<Status, StatusCode> {
+    async fn close(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+    ) -> std::result::Result<Status, StatusCode> {
         self.handles.remove(&handle).ok_or(StatusCode::Failure)?;
         Ok(status(id))
     }
@@ -344,7 +358,7 @@ impl russh_sftp::server::Handler for Session {
     async fn read(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         len: u32,
     ) -> std::result::Result<Data, StatusCode> {
@@ -364,7 +378,7 @@ impl russh_sftp::server::Handler for Session {
     async fn write(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         data: Vec<u8>,
     ) -> std::result::Result<Status, StatusCode> {
@@ -453,6 +467,15 @@ impl russh_sftp::server::Handler for Session {
                 }
                 std::fs::rename(from, to).map_err(code)?;
                 Ok(Packet::Status(status(id)))
+            }
+            "limits@openssh.com" => {
+                let limit = self.server.faults.lock().unwrap().request_limit;
+                let limit = limit.ok_or(StatusCode::OpUnsupported)?;
+                let data: Vec<u8> = [256 * 1024, limit, limit, 0]
+                    .iter()
+                    .flat_map(|value: &u64| value.to_be_bytes())
+                    .collect();
+                Ok(Packet::ExtendedReply(ExtendedReply { id, data }))
             }
             _ => Err(StatusCode::OpUnsupported),
         }

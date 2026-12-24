@@ -34,7 +34,7 @@
         return {
           command,
           id: command.id,
-          title: t(command.titleKey),
+          title: command.title ?? t(command.titleKey),
           bindings,
           binding: bindings.map((item) => formatBinding(item)).join(', '),
         }
@@ -107,7 +107,7 @@
 
   function collisions(command: Command, bindings: string[]): string {
     const names = bindings.flatMap((binding) =>
-      findCollisions(command, binding, commands, overrides).map((other) => t(other.titleKey)))
+      findCollisions(command, binding, commands, overrides).map((other) => other.title ?? t(other.titleKey)))
     return [...new Set(names)].join(', ')
   }
 

@@ -255,6 +255,13 @@ async fn install_session(
         close_sftp(sftp);
     }
     emit_session_state(app, session_id, SessionState::Connected, generation);
+    #[cfg(feature = "plugins")]
+    super::plugin_cmds::announce_connection(
+        state,
+        session_id,
+        slopssh_core::plugin::ConnectionState::Connected,
+    )
+    .await;
 
     let app = app.clone();
     let session_id = session_id.to_owned();
@@ -273,6 +280,13 @@ async fn install_session(
         tracing::warn!(session_id = %session_id, generation, "SSH connection lost");
         state.retire(&session_id, lost, sftp).await;
         emit_session_state(&app, &session_id, SessionState::Lost, generation);
+        #[cfg(feature = "plugins")]
+        super::plugin_cmds::announce_connection(
+            &state,
+            &session_id,
+            slopssh_core::plugin::ConnectionState::Disconnected,
+        )
+        .await;
     });
     Ok(())
 }
@@ -331,6 +345,13 @@ pub async fn ssh_disconnect(
     };
     if let Some(session) = session {
         state.retire(&session_id, session, sftp).await;
+        #[cfg(feature = "plugins")]
+        super::plugin_cmds::announce_connection(
+            &state,
+            &session_id,
+            slopssh_core::plugin::ConnectionState::Disconnected,
+        )
+        .await;
     }
     // The user ended the session, so its forwards are not kept as lost.
     state

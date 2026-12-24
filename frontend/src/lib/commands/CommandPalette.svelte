@@ -22,7 +22,7 @@
       .filter((command) => command.palette !== false && isEnabled(command))
       .map((command) => ({
         id: command.id,
-        title: t(command.titleKey),
+        title: command.title ?? t(command.titleKey),
         binding: bindingsFor(command).slice(0, 1).map((binding) => formatBinding(binding)).join(''),
       }))
   })

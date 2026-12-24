@@ -6,6 +6,8 @@ export type CommandSource = 'key' | 'menu' | 'toolbar' | 'palette'
 export interface Command {
   id: string
   titleKey: string
+  /** Shown instead of `titleKey` when the name is data, such as a plugin's. */
+  title?: string
   contexts: CommandContext[]
   /** "Mod+Shift+T", a chord "Ctrl+K Ctrl+T", several of those, or none. */
   defaultBinding?: string | string[] | null

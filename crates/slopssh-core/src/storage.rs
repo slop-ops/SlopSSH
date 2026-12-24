@@ -105,7 +105,7 @@ fn backup(path: &Path, number: usize) -> PathBuf {
 
 /// A name that rotation never touches.
 fn damaged_name(path: &Path) -> PathBuf {
-    let time = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6f");
+    let time = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.6f");
     sibling(path, &format!(".damaged-{time}"))
 }
 

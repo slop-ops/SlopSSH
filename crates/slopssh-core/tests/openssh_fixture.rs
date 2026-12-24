@@ -437,6 +437,22 @@ async fn shares_one_transport_between_shells_and_sftp() {
         assert_eq!(exit.reason, ExitReason::Signal);
         assert_eq!(exit.signal.as_deref(), Some("TERM"));
         sftp.close().await.unwrap();
+
+        // The server closed both shells. It frees a session only once the client
+        // has answered, so more shells than the limit must fit one after another.
+        for number in 4..12 {
+            let channel = number.to_string();
+            let mut shell = Shell::open(&manager, "openssh-shared", &channel)
+                .await
+                .unwrap();
+            shells
+                .write("openssh-shared", &channel, b"exit\n".to_vec())
+                .unwrap();
+            let (_, exit) = shell
+                .read(None, |bytes| shells.acknowledge(&channel, bytes))
+                .await;
+            assert_eq!(exit.unwrap().reason, ExitReason::Exited);
+        }
         manager.disconnect("openssh-shared").await.unwrap();
     })
     .await

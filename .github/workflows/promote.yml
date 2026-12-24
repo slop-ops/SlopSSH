@@ -1,0 +1,73 @@
+name: Promote release
+
+# Publishes an existing draft as stable without rebuilding it. It fails unless
+# the release is signed: Authenticode on the Windows installers and a GPG
+# signature over SHA256SUMS.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the draft release, such as v1.2.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    uses: ./.github/workflows/audit.yml
+    with:
+      ref: refs/tags/${{ inputs.tag }}
+
+  authenticode:
+    name: Verify Windows signatures
+    runs-on: windows-latest
+    # Draft releases are visible only with write access.
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the installers and verify them
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a tag such as v1.2.3' }
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern '*.exe' --pattern '*.msi' --dir assets
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the installers' }
+          $files = @(Get-ChildItem assets -File)
+          if ($files.Count -ne 2) { throw "Expected two installers, found $($files.Count)" }
+          $bad = $files | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
+          if ($bad) { throw "Unsigned or invalid: $($bad.Name -join ', ')" }
+
+  promote:
+    name: Verify and publish
+    runs-on: ubuntu-24.04
+    needs: [advisories, authenticode]
+    environment: stable-release
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify the draft and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PUBLIC_KEY: ${{ vars.RELEASE_GPG_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::Expected a tag such as v1.2.3'; exit 1; }
+          [[ -n $PUBLIC_KEY ]] || { echo '::error::No RELEASE_GPG_PUBLIC_KEY variable; an unsigned release cannot be promoted'; exit 1; }
+          printf '%s\n' "$PUBLIC_KEY" > "$RUNNER_TEMP/release-key.asc"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets"
+          python3 scripts/verify-release.py "$RUNNER_TEMP/assets" \
+            --version "${TAG#v}" --public-key "$RUNNER_TEMP/release-key.asc"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --draft=false --prerelease=false --latest --title "SlopSSH $TAG"

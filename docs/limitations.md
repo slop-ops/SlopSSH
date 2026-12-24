@@ -65,4 +65,5 @@ host, forwarding, X11 and import limits are in the
 
 ## Plugins
 
-- Plugins are an experiment. See the plugin documentation before enabling any.
+- Plugins are a preview that packaged builds leave out. See the
+  [plugin guide](plugins.md) for what they can do and how to build with them.

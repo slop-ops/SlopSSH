@@ -14,7 +14,7 @@ A desktop SSH client for Windows and Linux built with Rust, Tauri 2, Svelte 5 an
 | Remote files | Dual-pane SFTP, queue with per-host limit, conflict prompts, staged writes, editor, file operations | No folder transfers or resume |
 | Administration | Processes, system load, disk, ports, log tail, search, key management | Linux servers; depends on remote commands and permissions |
 | Connectivity | Password, key and keyboard-interactive sign-in, HTTP and SOCKS5 proxy, jump hosts, local and remote forwarding, X11 on Linux | See the supported-feature table for how each was tested |
-| Customization | Themes, fonts, partial translations, plugin settings | Plugins are experimental |
+| Customization | Themes, fonts, partial translations | [Plugins](docs/plugins.md) are a preview that packages leave out |
 
 These describe implementation coverage. A successful build alone does not establish interoperability, speed or production support.
 
@@ -33,5 +33,5 @@ The [production review](PRODUCTION_REVIEW.md) and [sprint plan](PLAN.md) describ
 
 - [Contribution and test guide](CONTRIBUTING.md)
 - [Webview code and tests](frontend/README.md)
-- [Wasm experiments](crates/slopssh-plugins/README.md)
+- [Plugin preview](docs/plugins.md) and [example plugin](crates/slopssh-plugins/README.md)
 - [Release history](CHANGELOG.md) and [GPL-3.0 license](LICENSE)

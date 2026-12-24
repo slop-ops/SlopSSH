@@ -1,3 +1,3 @@
-//! Application update checking and downloading.
+//! Application update notification.
 
 pub mod github;

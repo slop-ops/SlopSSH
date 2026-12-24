@@ -14,26 +14,30 @@ mod state;
 mod tray_host;
 
 use commands::{
-    analyze_remote_directory, answer_auth_challenge, archive_create, archive_extract,
-    check_for_updates, create_folder, create_session, create_snippet, credential_delete,
-    credential_exists, credential_migrate_legacy, credential_save, credential_status,
-    decide_host_key, delete_session, delete_snippet, deploy_public_key, editor_open, editor_save,
-    export_sessions, generate_key_pair, get_app_version, get_settings, get_version, import_apply,
-    import_preview, list_local_keys, list_remote_keys, list_sessions, list_snippets,
-    list_system_fonts, local_chmod, local_get_drives, local_get_home, local_list_dir, local_mkdir,
-    local_remove, local_rename, local_shell_choices, local_terminal_close, local_terminal_open,
-    local_terminal_resize, local_terminal_write, move_session, plugin_discover, plugin_fire_event,
-    plugin_get_all_settings, plugin_get_setting, plugin_list, plugin_remove, plugin_set_enabled,
-    plugin_set_setting, plugin_show_notification, port_forward_list, port_forward_start,
-    port_forward_stop, read_public_key, save_settings, search_remote_files, sftp_chmod,
-    sftp_connect, sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir, sftp_remove, sftp_rename,
-    sftp_stat, signal_remote_process, ssh_cancel_connect, ssh_close_shell, ssh_connect,
-    ssh_disconnect, ssh_is_connected, ssh_open_shell, ssh_resize_shell, ssh_write_shell,
-    storage_notices, terminal_ack, tool_cancel, tool_capabilities, tool_log_page, tool_log_search,
-    tool_snapshot, transfer_cancel, transfer_clear_completed, transfer_enqueue, transfer_inspect,
-    transfer_list, transfer_partial_delete, transfer_partial_forget, transfer_partials,
-    transfer_retry, transfer_retry_snapshot, transfer_upload_dropped, update_session,
-    update_snippet, update_tray_tooltip, workspace_load, workspace_save, x11_available,
+    analyze_remote_directory, answer_auth_challenge, app_capabilities, archive_create,
+    archive_extract, check_for_updates, create_folder, create_session, create_snippet,
+    credential_delete, credential_exists, credential_migrate_legacy, credential_save,
+    credential_status, decide_host_key, delete_session, delete_snippet, deploy_public_key,
+    editor_open, editor_save, export_sessions, generate_key_pair, get_app_version, get_settings,
+    get_version, import_apply, import_preview, list_local_keys, list_remote_keys, list_sessions,
+    list_snippets, list_system_fonts, local_chmod, local_get_drives, local_get_home,
+    local_list_dir, local_mkdir, local_remove, local_rename, local_shell_choices,
+    local_terminal_close, local_terminal_open, local_terminal_resize, local_terminal_write,
+    move_session, port_forward_list, port_forward_start, port_forward_stop, read_public_key,
+    save_settings, search_remote_files, sftp_chmod, sftp_connect, sftp_disconnect, sftp_home,
+    sftp_list_dir, sftp_mkdir, sftp_remove, sftp_rename, sftp_stat, signal_remote_process,
+    ssh_cancel_connect, ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected,
+    ssh_open_shell, ssh_resize_shell, ssh_write_shell, storage_notices, terminal_ack, tool_cancel,
+    tool_capabilities, tool_log_page, tool_log_search, tool_snapshot, transfer_cancel,
+    transfer_clear_completed, transfer_enqueue, transfer_inspect, transfer_list,
+    transfer_partial_delete, transfer_partial_forget, transfer_partials, transfer_retry,
+    transfer_retry_snapshot, transfer_upload_dropped, update_session, update_snippet,
+    update_tray_tooltip, workspace_load, workspace_save, x11_available,
+};
+#[cfg(feature = "plugins")]
+use commands::{
+    plugin_commands, plugin_grant, plugin_list, plugin_remove, plugin_revoke, plugin_run_command,
+    plugin_set_enabled,
 };
 use state::AppState;
 
@@ -197,15 +201,21 @@ pub fn run() {
             list_system_fonts,
             check_for_updates,
             update_tray_tooltip,
+            app_capabilities,
+            #[cfg(feature = "plugins")]
             plugin_list,
-            plugin_discover,
+            #[cfg(feature = "plugins")]
+            plugin_grant,
+            #[cfg(feature = "plugins")]
             plugin_set_enabled,
+            #[cfg(feature = "plugins")]
+            plugin_revoke,
+            #[cfg(feature = "plugins")]
             plugin_remove,
-            plugin_get_setting,
-            plugin_set_setting,
-            plugin_get_all_settings,
-            plugin_fire_event,
-            plugin_show_notification,
+            #[cfg(feature = "plugins")]
+            plugin_commands,
+            #[cfg(feature = "plugins")]
+            plugin_run_command,
             // Files
             transfer_enqueue,
             transfer_upload_dropped,
@@ -230,6 +240,8 @@ pub fn run() {
             quit::quit_confirm,
         ])
         .setup(move |app| {
+            #[cfg(feature = "plugins")]
+            commands::start_plugins(app.handle());
             create_main_window(app.handle())?;
 
             let app_menu = menu::create_menu(app.handle())?;

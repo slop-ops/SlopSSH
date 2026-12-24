@@ -39,6 +39,13 @@ pub fn get_version() -> String {
     slopssh_core::version().to_string()
 }
 
+/// Optional features compiled into this build, so the UI can hide what is
+/// absent.
+#[tauri::command]
+pub fn app_capabilities() -> serde_json::Value {
+    serde_json::json!({ "plugins": cfg!(feature = "plugins") })
+}
+
 #[tauri::command]
 pub async fn check_for_updates() -> Result<serde_json::Value, String> {
     tracing::info!("check_for_updates");
@@ -51,7 +58,6 @@ pub async fn check_for_updates() -> Result<serde_json::Value, String> {
         Ok(Some(info)) => Ok(serde_json::json!({
             "has_update": info.is_newer,
             "version": info.latest_version,
-            "download_url": info.download_url,
             "release_notes": info.release_notes,
             "release_url": info.release_url,
         })),

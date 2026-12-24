@@ -33,7 +33,8 @@ Outside this directory: saved secrets are in the system keyring under the servic
 | `credentials.json` | Old encrypted credential file, only on profiles that had one | Unversioned |
 | `window_bounds.json` | Window size and position | Unversioned |
 | `upload-staging/` | Temporary copies of files dropped onto the window; old ones are removed | |
-| `plugins/` | Installed plugins and their settings | |
+| `plugins/` | Installed [preview plugins](plugins.md) | `abi_version = 1` in each manifest |
+| `plugin_grants.json` | What you allowed each plugin to do | `"version": 1` |
 
 A session export (`.slopssh`) is a separate format, `"slopssh-export"` version 1.
 It has no passwords or passphrases.

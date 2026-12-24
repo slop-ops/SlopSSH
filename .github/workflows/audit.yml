@@ -1,0 +1,48 @@
+name: Dependency advisories
+
+# Kept apart from verify.yml so that a new advisory does not stop test builds.
+# promote.yml calls this, so open advisories block a stable release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo-deny and npm audit
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked --version 0.22.3
+
+      - name: Check Rust advisories
+        run: cargo deny --all-features check advisories
+
+      - name: Audit all npm dependencies
+        if: success() || failure()
+        working-directory: frontend
+        run: npm audit --audit-level=high

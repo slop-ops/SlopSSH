@@ -31,6 +31,17 @@ a package says nothing about the features in it.
 | X11 forwarding | OpenSSH with Xwayland, connection setup only; no window was opened | untested | untested | untested | not offered | not offered |
 | SSH config import with preview | unit, browser | untested | untested | untested | untested | untested |
 | Export and import of sessions and snippets | unit, browser | untested | untested | untested | untested | untested |
+| Wasm plugins (preview) | Rust tests, the built example, browser | not included | not included | not included | not included | not included |
+
+## Packages
+
+- CI builds packages without the `plugins` feature, so they contain no Wasm
+  runtime and no plugin settings. See [the plugin guide](plugins.md) to build
+  with it.
+- A release build creates a draft. Signing, checksums and promotion to stable are
+  described in [releasing.md](releasing.md). None of it has run on GitHub or with
+  real keys yet.
+- The app says when a newer version exists. It downloads and installs nothing.
 
 Windows behaviour is unverified for every row. macOS has no package and was not
 tested.

@@ -104,7 +104,7 @@ impl Journal {
             host: owner.host.clone(),
             path: path.to_string(),
             destination: destination.to_string(),
-            created: chrono::Utc::now().timestamp(),
+            created: jiff::Timestamp::now().as_second(),
         };
         let id = entry.id.clone();
         let _guard = self.io.lock().await;

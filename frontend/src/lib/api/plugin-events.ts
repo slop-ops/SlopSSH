@@ -1,30 +1,20 @@
 import { listen } from '@tauri-apps/api/event'
-
-export interface PluginEventPayload {
-  pluginId: string
-  eventType: string
-  payload: any
-}
+import { syncPluginCommands } from '$lib/commands/plugins'
+import { showToast } from '$lib/stores/toast.svelte'
+import { appCapabilities } from './plugins'
 
 export interface PluginNotificationPayload {
   pluginId: string
+  pluginName: string
   title: string
   body: string
 }
 
-export function onPluginEvent(
-  pluginId: string,
-  handler: (event: PluginEventPayload) => void,
-): Promise<() => void> {
-  return listen<PluginEventPayload>(`plugin-event-${pluginId}`, (e) => {
-    handler(e.payload)
+/** Lists plugin commands and shows notifications as toasts naming their plugin. */
+export async function startPlugins(): Promise<void> {
+  if (!(await appCapabilities()).plugins) return
+  await listen<PluginNotificationPayload>('plugin-notification', ({ payload }) => {
+    showToast(`${payload.pluginName} · ${payload.title}: ${payload.body}`, 'info', 6000)
   })
-}
-
-export function onPluginNotification(
-  handler: (notification: PluginNotificationPayload) => void,
-): Promise<() => void> {
-  return listen<PluginNotificationPayload>('plugin-notification', (e) => {
-    handler(e.payload)
-  })
+  await syncPluginCommands()
 }

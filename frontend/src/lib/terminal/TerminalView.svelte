@@ -58,6 +58,7 @@
   let restartedFor = untrack(() => restartToken)
 
   let terminalEl: HTMLDivElement | undefined = $state()
+  let wrapperEl = $state<HTMLElement>()
   let terminal: Terminal | undefined = $state.raw()
   let view = $state.raw<TerminalState>({ phase: 'idle' })
   let controller: TerminalController | undefined
@@ -135,7 +136,14 @@
   }
 
   function restart(useSystemShell = false) {
-    void controller?.restart({ useSystemShell }).then(() => terminal?.focus())
+    void controller?.restart({ useSystemShell }).then(() => {
+      // A reconnect restarts every shell of the host, perhaps while the user is
+      // typing elsewhere: only the active pane may take the keyboard, and not
+      // from another field.
+      const holder = document.activeElement
+      const free = !holder || holder === document.body || wrapperEl?.contains(holder)
+      if (isActive && free && !isModalOpen()) terminal?.focus()
+    })
   }
 
   function listenOn<K extends keyof HTMLElementEventMap>(
@@ -276,8 +284,12 @@
     controller?.dispose()
   })
 
+  // Compared by value: the parent recomputes every pane when one of them changes,
+  // and that must not take the keyboard from a field in use.
+  let active = $derived(isActive)
+
   $effect(() => {
-    if (!isActive || !terminal) return
+    if (!active || !terminal) return
     // Focus moves now, not with the next frame: a key pressed right behind the
     // shortcut that switched panes must not reach the previous shell.
     if (terminalEl?.offsetParent && !isModalOpen()) untrack(() => terminal?.focus())
@@ -315,7 +327,7 @@
   })
 </script>
 
-<div class="terminal-wrapper" role="group" aria-label={targetLabel}>
+<div class="terminal-wrapper" role="group" aria-label={targetLabel} bind:this={wrapperEl}>
   {#if view.phase === 'failed' && !recovery}
     <div class="notice failed">
       <Icon name="alert" />

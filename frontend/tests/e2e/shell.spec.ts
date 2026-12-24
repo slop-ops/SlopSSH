@@ -171,6 +171,46 @@ test('loses one server without touching the others and restores it with one clic
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('keep-this-line')
 })
 
+test('leaves the keyboard where it is while the shells of another host come back', async ({ page }) => {
+  await start(page)
+  await fourPanes(page)
+  await page.evaluate(() => {
+    const { mockHosts } = window as unknown as { mockHosts: { openDelay: number } }
+    mockHosts.openDelay = 400
+  })
+  const beta = page.locator('.pane[aria-label*="beta.invalid"]')
+  const reconnect = async () => {
+    await page.evaluate(() => (window as unknown as Mocks).mockHosts.drop('alpha'))
+    await page.getByRole('status').filter({ hasText: 'The connection to Alpha was lost' }).first()
+      .getByRole('button', { name: 'Reconnect' }).click()
+  }
+  const returned = (count: number) => expect
+    .poll(async () => (await hosts(page, (w) => w.mockHosts.opened)).filter((item) => item.host === 'alpha').length)
+    .toBe(count)
+
+  // Working in another server's pane.
+  await reconnect()
+  await beta.locator('.xterm').click()
+  await returned(4)
+  await expect(page.locator('.pane[aria-label$="Connected"]')).toHaveCount(4)
+  await expect(beta).toHaveAttribute('data-focused')
+  const channel = await channelOfFocus(page, 'z')
+  expect((await hosts(page, (w) => w.mockHosts.opened)).find((item) => item.channelId === channel)?.host).toBe('beta')
+
+  // Typing in a field, with a pane of the returning host active.
+  await reconnect()
+  const search = page.getByPlaceholder('Search hosts...')
+  await search.click()
+  await returned(6)
+  await expect(page.locator('.pane[aria-label$="Connected"]')).toHaveCount(4)
+  await expect(search).toBeFocused()
+
+  // Waiting for it: the pane that was asked for gets the keyboard.
+  await reconnect()
+  await returned(8)
+  await ready(page)
+})
+
 test('restores remote panes offline after a restart and connects only on request', async ({ page }) => {
   await start(page)
   await fourPanes(page)

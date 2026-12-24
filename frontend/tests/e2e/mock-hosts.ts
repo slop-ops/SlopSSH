@@ -46,6 +46,8 @@ const hosts = {
   opened: [] as { host: string; channelId: string }[],
   /** Keeps the next connections waiting until cancelled. */
   hold: false,
+  /** Milliseconds a server takes to open a shell. */
+  openDelay: 0,
   cancels: [] as string[],
   forwards: [] as { session_id: string; state: 'active' | 'ended' }[],
   /** The network goes away under one server. */
@@ -91,6 +93,7 @@ internals.invoke = async (command, args, options) => {
       return live.has(input.sessionId)
     case 'ssh_open_shell':
       if (!live.has(input.sessionId)) throw `No SSH connection for session '${input.sessionId}'`
+      if (hosts.openDelay) await new Promise((resolve) => setTimeout(resolve, hosts.openDelay))
       channels.set(input.channelId, input.sessionId)
       hosts.opened.push({ host: input.sessionId, channelId: input.channelId })
       return

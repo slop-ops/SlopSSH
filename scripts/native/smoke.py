@@ -234,7 +234,7 @@ def drop_and_reconnect(env):
           "exactly the two Alpha panes should be lost")
     check(len(beta.connections()) == 1, "Beta lost its connection too")
 
-    window.click("[role=status] button", "Reconnect")
+    window.click(".pane[data-focused] [role=status] button", "Reconnect")
     window.wait("return !document.body.innerText.includes('The connection to Alpha was lost')")
     time.sleep(1.5)
     window.run("echo after-the-reconnect")

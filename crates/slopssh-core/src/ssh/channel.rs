@@ -113,9 +113,9 @@ async fn request_shell(
         channel
             .request_x11(
                 false,
-                true,
+                false,
                 display.auth_protocol(),
-                String::new(),
+                display.request_cookie(),
                 display.screen_number,
             )
             .await

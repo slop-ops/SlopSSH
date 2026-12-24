@@ -1,8 +1,12 @@
-use slopssh_core::ssh::port_forward::{ForwardDirection, ForwardEntry, PortForwardRule};
+use slopssh_core::ssh::port_forward::{
+    ForwardDirection, ForwardEntry, ForwardInfo, PortForwardRule,
+};
 use tauri::State;
 
 use crate::AppState;
 
+// The parameters are the fields of the webview request.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn port_forward_start(
     state: State<'_, AppState>,
@@ -12,7 +16,8 @@ pub async fn port_forward_start(
     target_host: String,
     target_port: u16,
     direction: String,
-) -> Result<String, String> {
+    allow_remote_access: bool,
+) -> Result<ForwardInfo, String> {
     tracing::info!(
         session_id = %session_id,
         bind_host = %bind_host,
@@ -29,6 +34,13 @@ pub async fn port_forward_start(
         _ => return Err("Invalid direction: must be 'local' or 'remote'".to_string()),
     };
 
+    rule.validate()?;
+    if !rule.binds_loopback_only() && !allow_remote_access {
+        return Err(format!(
+            "Listening on {} lets other machines connect. Confirm this to continue",
+            rule.bind_host
+        ));
+    }
     let forward_id = rule.id.clone();
 
     let transport = state
@@ -59,36 +71,49 @@ pub async fn port_forward_start(
     }
     pf.insert(
         forward_id.clone(),
-        session_id,
+        session_id.clone(),
         transport.generation(),
         entry,
     );
 
-    Ok(forward_id)
+    pf.list(&session_id)
+        .into_iter()
+        .find(|info| info.id == forward_id)
+        .ok_or_else(|| "The forward ended while starting".into())
 }
 
+/// Stops a running forward or dismisses one that already ended.
 #[tauri::command]
 pub async fn port_forward_stop(
     state: State<'_, AppState>,
     forward_id: String,
 ) -> Result<(), String> {
     tracing::info!(forward_id = %forward_id, "port_forward_stop");
-    let entry = state
-        .port_forward_manager
-        .lock()
-        .await
-        .take(&forward_id)
-        .map_err(|e| e.to_string())?;
-    entry.cancel().await.map_err(|e| e.to_string())
+    let mut tracked = {
+        let mut pf = state.port_forward_manager.lock().await;
+        if pf.dismiss(&forward_id) {
+            return Ok(());
+        }
+        pf.take_tracked(&forward_id).map_err(|e| e.to_string())?
+    };
+    // The server's confirmation is awaited without holding the lock.
+    if let Err(error) = tracked.entry.stop().await {
+        let message = error.to_string();
+        state
+            .port_forward_manager
+            .lock()
+            .await
+            .stop_failed(tracked, message.clone());
+        return Err(message);
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn port_forward_list(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    tracing::debug!("port_forward_list");
-    let pf = state.port_forward_manager.lock().await;
-    Ok(pf
-        .list_active()
-        .into_iter()
-        .map(|s| s.to_string())
-        .collect())
+pub async fn port_forward_list(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<ForwardInfo>, String> {
+    tracing::debug!(session_id = %session_id, "port_forward_list");
+    Ok(state.port_forward_manager.lock().await.list(&session_id))
 }

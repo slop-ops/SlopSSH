@@ -174,25 +174,12 @@ export interface SessionFolder {
   items: SessionInfo[]
 }
 
-export interface SshConfigHost {
-  host_pattern: string
-  host_name: string | null
-  port: number | null
-  user: string | null
-  identity_file: string | null
-  proxy_command: string | null
-  proxy_jump: string | null
-  forward_agent: boolean | null
-  forward_x11: boolean | null
-  remote_command: string | null
-  extra_options: Record<string, string>
-}
-
 export type ConnectionPhase =
   | 'resolving'
   | 'verifying'
   | 'awaiting_decision'
   | 'authenticating'
+  | 'awaiting_input'
   | 'connected'
   | 'cancelled'
   | 'failed'

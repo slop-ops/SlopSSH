@@ -2,7 +2,6 @@
   import { SvelteMap } from 'svelte/reactivity'
   import * as api from '$lib/api/invoke'
   import ImportDialog from '$components/session/ImportDialog.svelte'
-  import PasswordDialog from '$components/session/PasswordDialog.svelte'
   import Icon from '$components/common/Icon.svelte'
   import { t } from '$lib/utils/i18n'
   import type { ConnectionPhase, SessionFolder, SessionInfo } from '$lib/types'
@@ -43,7 +42,6 @@
 
   const connectionPhases = new SvelteMap<string, ConnectionPhase>()
   let error = $state('')
-  let passwordDialogSession = $state<{ id: string; name: string } | null>(null)
   let showNewFolder = $state(false)
   let newFolderName = $state('')
   let searchQuery = $state('')
@@ -63,35 +61,20 @@
     }
   }
 
-  async function connect(id: string, name: string, password?: string, save?: boolean) {
+  async function connect(id: string, name: string) {
     if (connectionPhases.has(id)) return
     selectedSessionId = id
     connectionPhases.set(id, 'resolving')
     error = ''
     try {
-      await api.sshConnect(id, password, save, (phase) => { connectionPhases.set(id, phase) })
+      // Passwords and other answers are asked for by AuthDialog while connecting.
+      await api.sshConnect(id, undefined, undefined, (phase) => { connectionPhases.set(id, phase) })
       onConnect?.(id, name)
     } catch (e) {
-      const msg = String(e)
-      if (msg.includes('password_required')) {
-        passwordDialogSession = { id, name }
-      } else {
-        error = msg
-      }
+      error = String(e)
     } finally {
       connectionPhases.delete(id)
     }
-  }
-
-  async function handlePasswordSubmit(password: string, save: boolean) {
-    if (!passwordDialogSession) return
-    const { id, name } = passwordDialogSession
-    passwordDialogSession = null
-    await connect(id, name, password, save)
-  }
-
-  function handlePasswordCancel() {
-    passwordDialogSession = null
   }
 
   async function forgetCredentials(id: string) {
@@ -334,7 +317,7 @@
         <h2>{t('sidebar.sessions')}</h2>
         <div class="header-actions">
           <button class="folder-btn" onclick={() => { showNewFolder = !showNewFolder }} title={t('sidebar.newFolder')} aria-label="New folder">&#128193;</button>
-          <button class="import-btn" onclick={() => (showImport = true)} title={t('sidebar.importSshConfig')} aria-label="Import SSH config">&#8595;</button>
+          <button class="import-btn" onclick={() => (showImport = true)} title={t('routes.importExport')} aria-label={t('routes.importExport')}>&#8595;</button>
           <button class="add-btn" onclick={() => onNewSession()} aria-label="Add session">+</button>
         </div>
       </div>
@@ -459,14 +442,6 @@
 
 {#if showImport}
   <ImportDialog onClose={async () => { showImport = false; await loadSessions() }} />
-{/if}
-
-{#if passwordDialogSession}
-  <PasswordDialog
-    sessionName={passwordDialogSession.name}
-    onsubmit={handlePasswordSubmit}
-    oncancel={handlePasswordCancel}
-  />
 {/if}
 
 {#if contextMenu && sessions}

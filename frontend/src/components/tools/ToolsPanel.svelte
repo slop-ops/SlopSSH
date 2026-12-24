@@ -163,10 +163,11 @@
     {/each}
   </div>
   <div class="tool-content" role="tabpanel" id="tabpanel-{activeTool}">
-    {#if !isConnected || lost}
+    {#if activeTool === 'forwarding'}
+      <!-- Stays up without a connection: forwards that ended are listed here. -->
+      <PortForwarding {sessionId} connected={isConnected && !lost} />
+    {:else if !isConnected || lost}
       <ToolNotice title={t('remoteTools.disconnectedTitle')} message={t('remoteTools.disconnectedMessage')} />
-    {:else if activeTool === 'forwarding'}
-      <PortForwarding {sessionId} />
     {:else if !capabilities}
       {#if probeError}
         <ToolNotice title={t('remoteTools.probeFailed')} message={probeError} onRetry={probe} />

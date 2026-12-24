@@ -297,3 +297,12 @@ pub fn list_system_fonts() -> Result<SystemFontInfo, String> {
         default_font,
     })
 }
+
+/// Whether X11 forwarding can work here: Linux with a local X display.
+#[tauri::command]
+pub fn x11_available() -> bool {
+    #[cfg(unix)]
+    return slopssh_core::ssh::x11::X11Display::for_forwarding().is_some();
+    #[cfg(not(unix))]
+    false
+}

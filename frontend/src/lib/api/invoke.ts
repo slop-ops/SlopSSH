@@ -12,7 +12,6 @@ import type {
   FileItem,
   Snippet,
   SshKeyInfo,
-  EditorInfo,
   PluginInfo,
   ConnectionPhase,
   ConnectResult,
@@ -39,7 +38,8 @@ export async function updateSession(session: SessionInfo): Promise<void> {
   return invoke('update_session', { session })
 }
 
-export async function deleteSession(sessionId: string): Promise<void> {
+/** Resolves with a warning when a saved secret could not be removed. */
+export async function deleteSession(sessionId: string): Promise<string | null> {
   return invoke('delete_session', { sessionId })
 }
 
@@ -263,14 +263,6 @@ export async function localTerminalResize(
 
 export async function localTerminalClose(channelId: string): Promise<void> {
   return invoke('local_terminal_close', { channelId })
-}
-
-export async function detectEditors(): Promise<EditorInfo[]> {
-  return invoke('detect_editors')
-}
-
-export async function openInEditor(filePath: string): Promise<void> {
-  return invoke('open_in_editor', { filePath })
 }
 
 export async function pluginList(): Promise<PluginInfo[]> {

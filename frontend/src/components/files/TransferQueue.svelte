@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
   import ConflictDialog from './ConflictDialog.svelte'
   import * as files from '$lib/api/files'
   import { decide } from '$lib/files/conflicts'
@@ -72,7 +73,7 @@
   <section class="transfer-queue" aria-label={t('files.transfers')}>
     <div class="header">
       <button type="button" class="toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
-        {expanded ? '▾' : '▸'} {t('files.transfers')}
+        <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} /> {t('files.transfers')}
       </button>
       <span class="totals">
         {t('fileOps.totals', {
@@ -92,7 +93,7 @@
         {#each transfers as item (item.id)}
           <li>
             <div class="line">
-              <span aria-hidden="true">{item.direction === 'Download' ? '↓' : '↑'}</span>
+              <Icon name={item.direction === 'Download' ? 'arrow-down' : 'arrow-up'} size={12} />
               <span class="name" title={item.dest_path}>{name(item)}</span>
               <span class="state" class:success={item.status === 'Committed'} class:failed={item.status === 'Failed'}>
                 {t(`fileOps.state${item.status}`)}

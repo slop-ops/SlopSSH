@@ -146,16 +146,12 @@
     "scrollback": "回滚行数",
     "copyOnSelect": "选中即复制",
     "showHidden": "显示隐藏文件",
-    "confirmDelete": "删除前确认",
-    "confirmOverwrite": "覆盖前确认",
-    "defaultEditor": "默认编辑器",
     "parallelTransfers": "并行传输数",
     "timeout": "连接超时（秒）",
     "keepAlive": "Keep-Alive间隔（秒）",
     "save": "保存",
     "close": "关闭",
-    "saved": "设置已保存",
-    "editorHint": "留空以自动检测。输入命令名称或完整路径。"
+    "saved": "设置已保存"
   },
   "common": {
     "ok": "确定",

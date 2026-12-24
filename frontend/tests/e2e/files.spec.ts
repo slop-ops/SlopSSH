@@ -29,7 +29,7 @@ const enqueued = (page: Page) => page.evaluate(() => window.__filesFixture!.enqu
 test('asks before overwriting and transfers nothing when dismissed', async ({ page }) => {
   const { local } = await openFiles(page)
   await local.getByRole('row', { name: /report\.txt/ }).click()
-  const upload = page.getByRole('button', { name: /← Upload/ })
+  const upload = page.getByRole('button', { name: 'Upload', exact: true })
   await upload.click()
 
   const dialog = page.getByRole('dialog', { name: 'Destination already exists' })

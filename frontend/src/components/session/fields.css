@@ -1,0 +1,60 @@
+/* Shared by the session editor and its jump host list. */
+.session-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--font-size-s);
+  color: var(--text-secondary);
+}
+
+.session-fields label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.session-fields input:not([type='checkbox']),
+.session-fields select {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-m);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-m);
+}
+
+.session-fields select {
+  padding-right: 28px;
+}
+
+.session-fields .row {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.session-fields .row > * {
+  flex: 1;
+}
+
+.session-fields .row > .narrow {
+  flex: 0 0 100px;
+}
+
+.session-fields .note {
+  margin: 0;
+  font-size: var(--font-size-s);
+  color: var(--text-secondary);
+}
+
+.session-fields .note.warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}

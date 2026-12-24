@@ -231,6 +231,11 @@ impl CredentialStore {
         }
     }
 
+    /// Keeps credentials for this run only, without touching the system keyring.
+    pub fn new_in_memory() -> Self {
+        Self::with_runtime(None)
+    }
+
     fn with_runtime(native: Option<Box<dyn CredentialBackend>>) -> Self {
         let runtime = std::sync::Arc::new(RuntimeBackend::new(native));
         Self {

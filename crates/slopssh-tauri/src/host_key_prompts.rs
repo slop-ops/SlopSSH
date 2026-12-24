@@ -28,6 +28,7 @@ type TypedPassword = Arc<Mutex<Option<Option<String>>>>;
 
 pub struct ConnectionAttempt {
     typed_password: TypedPassword,
+    typed_proxy_password: TypedPassword,
     cancelled: watch::Receiver<bool>,
     prompts: Arc<HostKeyPrompts>,
     session_id: String,
@@ -36,6 +37,11 @@ pub struct ConnectionAttempt {
 impl ConnectionAttempt {
     pub fn is_cancelled(&self) -> bool {
         *self.cancelled.borrow()
+    }
+
+    /// The proxy password to save after a successful login.
+    pub fn proxy_password_to_save(&self) -> Option<String> {
+        self.typed_proxy_password.lock().ok()?.clone().flatten()
     }
 
     pub async fn cancelled(&mut self) {
@@ -148,18 +154,24 @@ impl HostKeyPrompts {
     ) -> AuthPrompt {
         let cancelled = attempt.cancelled.clone();
         let typed_password = attempt.typed_password.clone();
+        let typed_proxy_password = attempt.typed_proxy_password.clone();
         let registry = self.clone();
         AuthPrompt(Arc::new(move |challenge| {
             let registry = registry.clone();
             let window = window.clone();
             let mut cancelled = cancelled.clone();
             let typed_password = typed_password.clone();
+            let typed_proxy_password = typed_proxy_password.clone();
             Box::pin(async move {
                 if *cancelled.borrow() {
                     return None;
                 }
                 // One-time codes and jump host passwords are never saved.
-                let saveable = challenge.kind == ChallengeKind::Password && challenge.hop.is_none();
+                let saveable = match challenge.kind {
+                    ChallengeKind::Password if challenge.hop.is_none() => Some(typed_password),
+                    ChallengeKind::ProxyPassword => Some(typed_proxy_password),
+                    _ => None,
+                };
                 let id = Uuid::new_v4();
                 let (sender, receiver) = oneshot::channel();
                 registry.pending_auth.lock().ok()?.insert(id, sender);
@@ -179,9 +191,9 @@ impl HostKeyPrompts {
                     _ = cancelled.wait_for(|value| *value) => None,
                     answer = receiver => answer.ok().flatten(),
                 }?;
-                if saveable {
+                if let Some(typed) = saveable {
                     let save = answer.answers.first().filter(|_| answer.save).cloned();
-                    *typed_password.lock().ok()? = Some(save);
+                    *typed.lock().ok()? = Some(save);
                 }
                 Some(answer.answers)
             })
@@ -199,6 +211,7 @@ impl HostKeyPrompts {
         slot.insert(control);
         Ok(ConnectionAttempt {
             typed_password: TypedPassword::default(),
+            typed_proxy_password: TypedPassword::default(),
             cancelled,
             prompts: self.clone(),
             session_id,

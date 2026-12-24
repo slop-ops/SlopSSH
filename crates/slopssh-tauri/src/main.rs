@@ -2,7 +2,7 @@
 
 use slopssh_core::config::settings::SettingsManager;
 use slopssh_core::session::store::SessionStore;
-use tauri::{Emitter, Listener, Manager};
+use tauri::{Emitter, Manager};
 
 mod commands;
 mod host_key_prompts;
@@ -240,19 +240,6 @@ pub fn run() {
                     }
                 });
             }
-
-            let app_handle = app.handle().clone();
-            app.listen("tauri://file-drop", move |event: tauri::Event| {
-                let payload = event.payload();
-                if let Ok(files) = serde_json::from_str::<Vec<String>>(payload) {
-                    for file in files {
-                        if file.ends_with(".slopssh") {
-                            let _ = app_handle
-                                .emit("open-session-file", serde_json::json!({ "path": file }));
-                        }
-                    }
-                }
-            });
 
             Ok(())
         })

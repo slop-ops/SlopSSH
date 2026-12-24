@@ -22,7 +22,7 @@ host, forwarding, X11 and import limits are in the
   **Quit** to exit.
 - Folders for saved hosts can be created but not renamed or deleted in the
   interface.
-- Opening a `.slopssh` file from the file manager does not import it. Use
+- SlopSSH registers no file type. Bring an exported file in with
   **Import sessions**.
 
 ## Files

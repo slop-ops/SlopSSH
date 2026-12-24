@@ -47,8 +47,9 @@ host, forwarding, X11 and import limits are in the
 
 ## Credentials
 
-- Passwords and passphrases are kept in the system keyring. Without a usable
-  keyring they are kept in memory and lost on exit.
+- Passwords and passphrases are kept in the system keyring. On Linux that is the
+  Secret Service of the desktop (GNOME Keyring, KWallet, KeePassXC). Without a
+  usable keyring they are kept in memory and lost on exit.
 - Keyboard-interactive answers and jump host answers typed while connecting are
   not saved. Jump host passwords and key passphrases can be saved from the
   session editor.

@@ -222,7 +222,10 @@ impl CredentialStore {
     /// Creates a store backed by the OS keyring, falling back to in-memory
     /// storage if the keyring is unavailable.
     pub fn new_keyring_with_fallback() -> Self {
-        if keyring::use_native_store(false).is_ok() {
+        // `true` asks Linux for the Secret Service of the desktop. The default is
+        // the kernel keyring, which forgets everything at reboot and after a few
+        // days, while the interface says the password was saved.
+        if keyring::use_native_store(true).is_ok() {
             tracing::info!("Using OS keyring for credential storage");
             Self::new_keyring()
         } else {

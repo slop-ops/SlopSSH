@@ -1,0 +1,13 @@
+# Sprint 1 command and credential boundaries
+
+| Area | Current boundary | Remaining verification |
+|---|---|---|
+| SSH authentication | The host key callback runs before SSH authentication. Direct and proxy transports use the same callback. The jump chain checks each server independently. A profile containing both a proxy and jumps fails with an explicit error. | The OpenSSH fixture passed through both HTTP CONNECT and SOCKS5 relays. Verify the changed-key replacement instructions in installed Windows builds. |
+| Credentials | The desktop bridge can save or forget a credential, report its storage mode, and copy legacy entries after explicit consent. Session listings contain configuration and credential references. The bridge has no command to read back a stored secret. | The actual Linux keyring, locked-store fixture, and portable child process tests passed. Exercise the Windows credential store in an installed build. |
+| Remote command input | Terminal keystrokes and explicitly sent snippets intentionally reach the SSH shell. Log tail, file search, directory usage, and process signals use typed desktop commands. The Rust adapter quotes file operands and validates numeric values. | Exercise search, process actions, and archives on the supported remote systems. |
+| File operations | File browsing and editing use SFTP for ordinary operations. Privileged file copy commands were removed from the desktop bridge. Archive utilities still run on the remote host. | Sprint 7 covers overwrite integrity, archive extraction policy, and partial transfer recovery. |
+| Local file access | Local files use typed list, mkdir, rename, and remove commands under the desktop user account. The profile settings can run a local executable when explicitly selected. | Verify where deletions, app file associations, and imports cross the user's intent boundary in native UI tests. |
+| Imports | OpenSSH imports parse supported directives and create saved configuration. Loading a profile does not launch a terminal. Legacy credential migration reads only the application's legacy store and does not render secret values in settings. | Expand parser tests and surface unsupported directives during Sprint 9. |
+| Extensions and updates | Plugin discovery exposes metadata and settings. The desktop bridge removed unsigned updater downloads. Update checks still link to release information. | Sprint 10 covers guest execution permissions. Sprint 11 covers signed distribution and update verification. |
+
+For a changed key, confirm its new fingerprint through an independent channel and update the matching entry in OpenSSH known_hosts. The blocked connection never performs the replacement.

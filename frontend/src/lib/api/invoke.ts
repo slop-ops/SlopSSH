@@ -1,6 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { addHostKeyPrompt, clearHostKeyPrompts, type HostKeyPrompt } from '$lib/stores/host-key.svelte'
 import type {
   Settings,
+  ShellChoice,
   SessionInfo,
   SessionFolder,
   DirEntry,
@@ -11,6 +14,7 @@ import type {
   EditorInfo,
   PluginInfo,
   RemoteExecResult,
+  ConnectionPhase,
   ConnectResult,
   TabState,
   UpdateInfo,
@@ -48,12 +52,34 @@ export async function moveSession(sessionId: string, targetFolderId?: string): P
   return invoke('move_session', { sessionId, targetFolderId: targetFolderId ?? null })
 }
 
-export async function sshConnect(sessionId: string, password?: string, savePassword?: boolean): Promise<ConnectResult> {
-  return invoke('ssh_connect', { sessionId, password: password ?? null, savePassword: savePassword ?? null })
-}
-
-export async function acceptHostKey(sessionId: string): Promise<void> {
-  return invoke('accept_host_key', { sessionId })
+export async function sshConnect(
+  sessionId: string,
+  password?: string,
+  savePassword?: boolean,
+  onPhase?: (phase: ConnectionPhase) => void,
+): Promise<ConnectResult> {
+  const attemptId = crypto.randomUUID()
+  let active = true
+  const unlisten = await listen<HostKeyPrompt>(`ssh-host-key-${attemptId}`, ({ payload }) => {
+    if (!active) return
+    addHostKeyPrompt({
+      ...payload,
+      attemptId,
+      answer: (decision) => invoke('decide_host_key', { id: payload.id, decision }),
+    })
+  })
+  let unlistenPhase: (() => void) | undefined
+  try {
+    if (onPhase) {
+      unlistenPhase = await listen<ConnectionPhase>(`ssh-connection-phase-${attemptId}`, ({ payload }) => { if (active) onPhase(payload) })
+    }
+    return await invoke('ssh_connect', { sessionId, attemptId, password: password ?? null, savePassword: savePassword ?? null })
+  } finally {
+    active = false
+    unlistenPhase?.()
+    unlisten()
+    clearHostKeyPrompts(attemptId)
+  }
 }
 
 export async function sshDisconnect(sessionId: string): Promise<void> {
@@ -196,6 +222,22 @@ export async function transferClearCompleted(): Promise<void> {
   return invoke('transfer_clear_completed')
 }
 
+export function readLogTail(sessionId: string, path: string, lines: number): Promise<{ stdout: string; exitCode: number }> {
+  return invoke('read_log_tail', { sessionId, path, lines })
+}
+
+export function searchRemoteFiles(sessionId: string, directory: string, pattern: string, content: string, limit: number): Promise<{ stdout: string; exitCode: number }> {
+  return invoke('search_remote_files', { sessionId, directory, pattern, content, limit })
+}
+
+export function analyzeRemoteDirectory(sessionId: string, path: string): Promise<{ stdout: string }> {
+  return invoke('analyze_remote_directory', { sessionId, path })
+}
+
+export function signalRemoteProcess(sessionId: string, pid: number, signal: number): Promise<void> {
+  return invoke('signal_remote_process', { sessionId, pid, signal })
+}
+
 export async function remoteExec(
   sessionId: string,
   command: string,
@@ -273,18 +315,16 @@ export async function credentialSave(
   return invoke('credential_save', { sessionId, field, value })
 }
 
-export async function credentialGet(
-  sessionId: string,
-  field: string,
-): Promise<string | null> {
-  return invoke<string | null>('credential_get', { sessionId, field })
+export function credentialStatus(): Promise<{ mode: 'keyring' | 'session_only' | 'legacy_file'; legacy_file: boolean }> {
+  return invoke('credential_status')
 }
 
-export async function credentialDelete(
-  sessionId: string,
-  field: string,
-): Promise<void> {
-  return invoke('credential_delete', { sessionId, field })
+export function migrateLegacyCredentials(removeSource: boolean): Promise<number> {
+  return invoke('credential_migrate_legacy', { removeSource })
+}
+
+export function credentialDelete(sessionId: string): Promise<void> {
+  return invoke('credential_delete', { sessionId })
 }
 
 export async function archiveCreate(
@@ -304,27 +344,17 @@ export async function archiveExtract(
   return invoke('archive_extract', { sessionId, archivePath, targetDir })
 }
 
-export async function sftpUploadSudo(
-  sessionId: string,
-  remotePath: string,
-  data: string,
-): Promise<void> {
-  return invoke('sftp_upload_sudo', { sessionId, remotePath, data })
-}
-
-export async function sftpDownloadSudo(
-  sessionId: string,
-  remotePath: string,
-): Promise<string> {
-  return invoke<string>('sftp_download_sudo', { sessionId, remotePath })
+export function localShellChoices(): Promise<ShellChoice[]> {
+  return invoke('local_shell_choices')
 }
 
 export async function localTerminalOpen(
   channelId: string,
   cols: number,
   rows: number,
+  useSystemShell = false,
 ): Promise<void> {
-  return invoke('local_terminal_open', { channelId, cols, rows })
+  return invoke('local_terminal_open', { channelId, cols, rows, useSystemShell })
 }
 
 export async function localTerminalWrite(
@@ -412,10 +442,6 @@ export async function clearTabState(): Promise<void> {
 
 export async function checkForUpdates(): Promise<UpdateInfo> {
   return invoke('check_for_updates')
-}
-
-export async function downloadUpdate(updateInfo: UpdateInfo): Promise<string> {
-  return invoke('download_update', { updateInfo })
 }
 
 export async function updateTrayTooltip(): Promise<void> {

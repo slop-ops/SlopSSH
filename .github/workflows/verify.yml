@@ -1,0 +1,110 @@
+name: Verify
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test & Lint
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev libayatana-appindicator3-dev openssh-server
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/slopssh-config
+          XDG_DATA_HOME: ${{ runner.temp }}/slopssh-data
+        run: cargo test --locked --workspace
+
+      - name: Parse the Windows Explorer launch collector
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          $script = Join-Path $PWD 'scripts/record-windows-launch.ps1'
+          [void][System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | Write-Output
+            exit 1
+          }
+
+      - name: Run OpenSSH interoperability fixture
+        if: runner.os == 'Linux'
+        run: |
+          sudo install -d -m 0755 /run/sshd
+          python3 scripts/run-openssh-fixture.py
+
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Check frontend
+        working-directory: frontend
+        run: npm run check
+
+      - name: Install browser
+        working-directory: frontend
+        run: npx playwright install chromium --only-shell
+
+      - name: Run browser smoke tests
+        working-directory: frontend
+        run: npm run test:e2e
+
+      - name: Save browser failure details
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ runner.os }}
+          path: |
+            frontend/playwright-report
+            frontend/test-results

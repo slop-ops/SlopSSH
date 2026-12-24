@@ -18,6 +18,12 @@ pub async fn save_settings(
     let mut settings_guard = state.settings.lock().await;
     let mut new_settings: slopssh_core::config::settings::Settings =
         serde_json::from_value(settings).map_err(|e| e.to_string())?;
+    if new_settings.local_shell != settings_guard.local_shell {
+        new_settings
+            .local_shell
+            .validate()
+            .map_err(|error| error.to_string())?;
+    }
     slopssh_core::config::settings::SettingsManager::save(&mut new_settings)
         .map_err(|e| e.to_string())?;
     *settings_guard = new_settings;
@@ -64,26 +70,6 @@ pub async fn check_for_updates() -> Result<serde_json::Value, String> {
         Ok(None) => Ok(serde_json::json!({"has_update": false})),
         Err(e) => Err(format!("Update check failed: {}", e)),
     }
-}
-
-#[tauri::command]
-pub async fn download_update(update_info: serde_json::Value) -> Result<serde_json::Value, String> {
-    tracing::info!("download_update");
-    let info: slopssh_core::updater::github::UpdateInfo =
-        serde_json::from_value(update_info).map_err(|e| e.to_string())?;
-    let checker = slopssh_core::updater::github::UpdateChecker::new(
-        "slop-ops",
-        "SlopSSH",
-        slopssh_core::version(),
-    );
-    let path = checker
-        .download_update(&info)
-        .await
-        .map_err(|e| format!("Download failed: {}", e))?;
-    Ok(serde_json::json!({
-        "path": path.to_string_lossy(),
-        "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-    }))
 }
 
 #[tauri::command]
@@ -173,7 +159,10 @@ pub fn detect_system_monospace_fonts() -> Vec<String> {
             "DejaVu Sans Mono",
             "Liberation Mono",
         ];
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Some(output) = std::process::Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "query",
                 "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts",

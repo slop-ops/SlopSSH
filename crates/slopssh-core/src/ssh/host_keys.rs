@@ -24,6 +24,7 @@ struct KnownHostEntry {
     host_pattern: String,
     key_type: String,
     key_data: Vec<u8>,
+    revoked: bool,
 }
 
 /// Parses and verifies host keys against the user's `known_hosts` file.
@@ -35,11 +36,20 @@ pub struct HostKeyVerifier {
 impl HostKeyVerifier {
     /// Loads the default `~/.ssh/known_hosts` file.
     pub fn load() -> anyhow::Result<Self> {
-        let path = Self::known_hosts_path()?;
-        let entries = if path.exists() {
-            Self::parse_file(&path)?
-        } else {
-            Vec::new()
+        Self::load_from(Self::known_hosts_path()?)
+    }
+
+    pub(crate) fn load_from(path: PathBuf) -> anyhow::Result<Self> {
+        let entries = match Self::parse_file(&path) {
+            Ok(entries) => entries,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Vec::new()
+            }
+            Err(error) => return Err(error),
         };
         Ok(Self {
             entries,
@@ -54,17 +64,53 @@ impl HostKeyVerifier {
             Err(_) => return HostKeyStatus::Unknown,
         };
 
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.revoked && entry.key_data == key_bytes)
+        {
+            return HostKeyStatus::Changed;
+        }
+
+        let mut found = false;
         for entry in &self.entries {
-            if Self::host_matches(&entry.host_pattern, host, port) {
+            if !entry.revoked && Self::host_matches(&entry.host_pattern, host, port) {
                 if entry.key_data == key_bytes.as_ref() as &[u8] {
                     return HostKeyStatus::Trusted;
-                } else {
-                    return HostKeyStatus::Changed;
                 }
+                found = true;
             }
         }
 
-        HostKeyStatus::Unknown
+        if found {
+            HostKeyStatus::Changed
+        } else {
+            HostKeyStatus::Unknown
+        }
+    }
+
+    pub(crate) fn verify_with_hashed_hosts(
+        &self,
+        host: &str,
+        port: u16,
+        key: &ssh_key::PublicKey,
+    ) -> anyhow::Result<HostKeyStatus> {
+        let status = self.verify(host, port, key);
+        if status != HostKeyStatus::Unknown {
+            return Ok(status);
+        }
+        let matches =
+            russh::keys::known_hosts::known_host_keys_path(host, port, &self.known_hosts_path)?;
+        if matches
+            .iter()
+            .any(|(_, recorded)| recorded.key_data() == key.key_data())
+        {
+            Ok(HostKeyStatus::Trusted)
+        } else if matches.is_empty() {
+            Ok(HostKeyStatus::Unknown)
+        } else {
+            Ok(HostKeyStatus::Changed)
+        }
     }
 
     /// Appends a new host key entry to the `known_hosts` file.
@@ -100,11 +146,15 @@ impl HostKeyVerifier {
             host_pattern,
             key_type: key_type.to_string(),
             key_data: key_bytes.to_vec(),
+            revoked: false,
         };
 
         let encoded = base64::engine::general_purpose::STANDARD.encode(&key_bytes);
         let line = format!("{} {} {}\n", entry.host_pattern, entry.key_type, encoded);
 
+        if let Some(directory) = self.known_hosts_path.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -132,6 +182,9 @@ impl HostKeyVerifier {
         let encoded = base64::engine::general_purpose::STANDARD.encode(key_bytes);
         let line = format!("{} {} {}\n", host_pattern, key_type, encoded);
 
+        if let Some(directory) = self.known_hosts_path.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -142,19 +195,17 @@ impl HostKeyVerifier {
             host_pattern,
             key_type: key_type.to_string(),
             key_data: key_bytes.to_vec(),
+            revoked: false,
         });
 
         Ok(())
     }
 
-    /// Returns the path to `~/.ssh/known_hosts`, creating the `.ssh` directory if needed.
+    /// Returns the path to `~/.ssh/known_hosts`.
     fn known_hosts_path() -> anyhow::Result<PathBuf> {
         let home = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
         let ssh_dir = home.join(".ssh");
-        if !ssh_dir.exists() {
-            std::fs::create_dir_all(&ssh_dir)?;
-        }
         Ok(ssh_dir.join("known_hosts"))
     }
 
@@ -171,22 +222,28 @@ impl HostKeyVerifier {
                 continue;
             }
 
-            let parts: Vec<&str> = line.splitn(3, ' ').collect();
-            if parts.len() < 3 {
-                continue;
-            }
-
-            let host_pattern = parts[0].to_string();
-            let key_type = parts[1].to_string();
-            let key_data = match base64::engine::general_purpose::STANDARD.decode(parts[2]) {
-                Ok(data) => data,
-                Err(_) => continue,
+            let mut fields = line.split_whitespace();
+            let Some(first) = fields.next() else { continue };
+            let (hosts, revoked) = match first {
+                "@revoked" => (fields.next(), true),
+                marker if marker.starts_with('@') => continue,
+                value => (Some(value), false),
             };
-
+            let (Some(hosts), Some(key_type), Some(encoded)) =
+                (hosts, fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let Ok(key_data) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+                continue;
+            };
+            let host_pattern = hosts.to_owned();
+            let key_type = key_type.to_owned();
             entries.push(KnownHostEntry {
                 host_pattern,
                 key_type,
                 key_data,
+                revoked,
             });
         }
 
@@ -202,7 +259,7 @@ impl HostKeyVerifier {
         for pattern in pattern.split(',') {
             let pattern = pattern.trim();
 
-            if pattern == host {
+            if pattern.eq_ignore_ascii_case(host) && port == 22 {
                 return true;
             }
 
@@ -210,8 +267,8 @@ impl HostKeyVerifier {
                 if let Some(bracket_end) = pattern.find("]:") {
                     let pattern_host = &pattern[1..bracket_end];
                     let port_str = &pattern[bracket_end + 2..];
-                    let pattern_port: u16 = port_str.parse().unwrap_or(22);
-                    if pattern_host == host && pattern_port == port {
+                    let pattern_port: u16 = port_str.parse().unwrap_or(0);
+                    if pattern_host.eq_ignore_ascii_case(host) && pattern_port == port {
                         return true;
                     }
                 } else if let Some(bracketed) =
@@ -223,7 +280,8 @@ impl HostKeyVerifier {
                 }
             }
 
-            if (pattern.contains('?') || pattern.contains('*'))
+            if port == 22
+                && (pattern.contains('?') || pattern.contains('*'))
                 && Self::wildcard_match(pattern, host)
             {
                 return true;
@@ -268,6 +326,35 @@ pub fn verify_host_key(host: &str, port: u16, public_key: &ssh_key::PublicKey) -
     }
 }
 
+/// Serializes approval writes and rechecks the current on-disk key before appending.
+pub(crate) fn remember_host_key(
+    path: Option<&std::path::Path>,
+    host: &str,
+    port: u16,
+    key: &ssh_key::PublicKey,
+) -> anyhow::Result<()> {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Known hosts writer failed"))?;
+    anyhow::ensure!(
+        !host.is_empty()
+            && !host.chars().any(|c| c.is_whitespace()
+                || c.is_control()
+                || matches!(c, ',' | '*' | '?' | '!' | '#' | '|' | '@' | '[' | ']')),
+        "Invalid known_hosts hostname"
+    );
+    let mut verifier = match path {
+        Some(path) => HostKeyVerifier::load_from(path.to_path_buf())?,
+        None => HostKeyVerifier::load()?,
+    };
+    match verifier.verify_with_hashed_hosts(host, port, key)? {
+        HostKeyStatus::Trusted => Ok(()),
+        HostKeyStatus::Changed => anyhow::bail!("Known key changed while approval was pending"),
+        HostKeyStatus::Unknown => verifier.add_host_key(host, port, key),
+    }
+}
+
 /// Convenience function: adds a host key to `known_hosts`.
 pub fn add_host_key(host: &str, port: u16, public_key: &ssh_key::PublicKey) -> anyhow::Result<()> {
     let mut verifier = HostKeyVerifier::load()?;
@@ -291,7 +378,7 @@ pub fn compute_fingerprint(public_key: &ssh_key::PublicKey) -> Option<String> {
     let hash = Sha256::digest(key_bytes.as_ref() as &[u8]);
     Some(format!(
         "SHA256:{}",
-        base64::engine::general_purpose::STANDARD.encode(hash)
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(hash)
     ))
 }
 

@@ -1,29 +1,33 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use slopssh_core::config::settings::SettingsManager;
 use slopssh_core::session::store::SessionStore;
 use tauri::{Emitter, Listener, Manager};
 
 mod commands;
+mod host_key_prompts;
 mod menu;
 mod state;
 
 use commands::{
-    accept_host_key, archive_create, archive_extract, check_for_updates, clear_tab_state,
-    create_folder, create_session, create_snippet, credential_delete, credential_get,
-    credential_save, delete_session, delete_snippet, deploy_public_key, detect_editors,
-    download_update, generate_key_pair, get_app_version, get_settings, get_version,
-    import_ssh_config, import_ssh_config_to_folder, list_local_keys, list_remote_keys,
+    analyze_remote_directory, archive_create, archive_extract, check_for_updates, clear_tab_state,
+    create_folder, create_session, create_snippet, credential_delete, credential_migrate_legacy,
+    credential_save, credential_status, decide_host_key, delete_session, delete_snippet,
+    deploy_public_key, detect_editors, generate_key_pair, get_app_version, get_settings,
+    get_version, import_ssh_config, import_ssh_config_to_folder, list_local_keys, list_remote_keys,
     list_sessions, list_snippets, list_system_fonts, load_tab_state, local_get_drives,
-    local_get_home, local_list_dir, local_mkdir, local_remove, local_rename, local_terminal_close,
-    local_terminal_open, local_terminal_resize, local_terminal_write, move_session, open_in_editor,
-    plugin_discover, plugin_fire_event, plugin_get_all_settings, plugin_get_setting, plugin_list,
-    plugin_remove, plugin_set_enabled, plugin_set_setting, plugin_show_notification,
-    port_forward_list, port_forward_start, port_forward_stop, read_public_key, remote_exec,
-    save_settings, save_tab_state, sftp_connect, sftp_disconnect, sftp_download_sudo, sftp_home,
-    sftp_list_dir, sftp_mkdir, sftp_read_file, sftp_remove, sftp_rename, sftp_stat,
-    sftp_upload_sudo, sftp_write_file, ssh_close_shell, ssh_connect, ssh_disconnect,
-    ssh_is_connected, ssh_open_shell, ssh_resize_shell, ssh_write_shell, transfer_cancel,
-    transfer_clear_completed, transfer_download, transfer_list, transfer_upload, update_session,
-    update_snippet, update_tray_tooltip,
+    local_get_home, local_list_dir, local_mkdir, local_remove, local_rename, local_shell_choices,
+    local_terminal_close, local_terminal_open, local_terminal_resize, local_terminal_write,
+    move_session, open_in_editor, plugin_discover, plugin_fire_event, plugin_get_all_settings,
+    plugin_get_setting, plugin_list, plugin_remove, plugin_set_enabled, plugin_set_setting,
+    plugin_show_notification, port_forward_list, port_forward_start, port_forward_stop,
+    read_log_tail, read_public_key, remote_exec, save_settings, save_tab_state,
+    search_remote_files, sftp_connect, sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir,
+    sftp_read_file, sftp_remove, sftp_rename, sftp_stat, sftp_write_file, signal_remote_process,
+    ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected, ssh_open_shell,
+    ssh_resize_shell, ssh_write_shell, transfer_cancel, transfer_clear_completed,
+    transfer_download, transfer_list, transfer_upload, update_session, update_snippet,
+    update_tray_tooltip,
 };
 use state::AppState;
 
@@ -103,7 +107,7 @@ pub fn run() {
             ssh_write_shell,
             ssh_resize_shell,
             ssh_close_shell,
-            accept_host_key,
+            decide_host_key,
             sftp_connect,
             sftp_disconnect,
             sftp_list_dir,
@@ -130,6 +134,10 @@ pub fn run() {
             transfer_list,
             transfer_clear_completed,
             remote_exec,
+            analyze_remote_directory,
+            search_remote_files,
+            signal_remote_process,
+            read_log_tail,
             archive_create,
             archive_extract,
             list_local_keys,
@@ -143,10 +151,10 @@ pub fn run() {
             import_ssh_config,
             import_ssh_config_to_folder,
             credential_save,
-            credential_get,
+            credential_status,
+            credential_migrate_legacy,
             credential_delete,
-            sftp_upload_sudo,
-            sftp_download_sudo,
+            local_shell_choices,
             local_terminal_open,
             local_terminal_write,
             local_terminal_resize,
@@ -156,7 +164,6 @@ pub fn run() {
             get_version,
             list_system_fonts,
             check_for_updates,
-            download_update,
             update_tray_tooltip,
             plugin_list,
             plugin_discover,
@@ -175,7 +182,13 @@ pub fn run() {
             let app_menu = menu::create_menu(app.handle())?;
             app.set_menu(app_menu)?;
 
-            menu::create_tray(app.handle())?;
+            let tray_available = match menu::create_tray(app.handle()) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "System tray unavailable");
+                    false
+                }
+            };
 
             if let Some(saved) = saved_bounds
                 && let Some(window) = app.get_webview_window("main")
@@ -190,9 +203,14 @@ pub fn run() {
                 let window_clone = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        if let Some(state) = window_clone.try_state::<AppState>() {
+                            state.host_key_prompts.reject_pending();
+                        }
                         save_window_bounds_on_close(&window_clone);
-                        api.prevent_close();
-                        let _ = window_clone.hide();
+                        if tray_available {
+                            api.prevent_close();
+                            let _ = window_clone.hide();
+                        }
                     }
                 });
             }

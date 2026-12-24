@@ -15,17 +15,90 @@ use crate::session::info::SessionInfo;
 /// Shared map of remote forwarding address bindings, keyed by (bind_host, bind_port).
 pub type RemoteForwardMap = Arc<tokio::sync::Mutex<HashMap<(String, u32), (String, u16)>>>;
 
-/// Result of a host key verification check during connection.
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct HostKeyCheckResult {
-    /// The trust status of the host key: "Trusted", "Unknown", or "Changed".
-    pub status: String,
-    /// SHA-256 fingerprint of the host key, if available.
-    pub fingerprint: Option<String>,
-    /// Raw bytes of the pending host key awaiting user acceptance.
-    pub pending_key_bytes: Option<Vec<u8>>,
-    /// SSH key type string (e.g. "ssh-ed25519").
-    pub pending_key_type: Option<String>,
+/// Details shown before an unknown SSH host is allowed to authenticate.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HostKeyQuestion {
+    pub host: String,
+    pub port: u16,
+    pub hop: Option<usize>,
+    pub fingerprint: String,
+    pub algorithm: String,
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKeyDecision {
+    Reject,
+    TrustOnce,
+    Remember,
+}
+
+#[derive(Clone)]
+pub struct HostKeyPrompt(pub Arc<dyn Fn(HostKeyQuestion) -> HostKeyResponse + Send + Sync>);
+
+pub type HostKeyResponse =
+    std::pin::Pin<Box<dyn std::future::Future<Output = HostKeyDecision> + Send>>;
+
+impl std::fmt::Debug for HostKeyPrompt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HostKeyPrompt")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionPhase {
+    Resolving,
+    Verifying,
+    AwaitingDecision,
+    Authenticating,
+    Connected,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Clone)]
+pub struct ConnectionProgress(pub Arc<dyn Fn(ConnectionPhase) + Send + Sync>);
+
+impl std::fmt::Debug for ConnectionProgress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ConnectionProgress")
+    }
+}
+
+pub(crate) fn report(progress: Option<&ConnectionProgress>, phase: ConnectionPhase) {
+    if let Some(progress) = progress {
+        (progress.0)(phase);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum HostKeyFailure {
+    Verification(String),
+    Rejected(String),
+    TimedOut(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HostKeyCheckResult {
+    pub(crate) status: String,
+    pub(crate) fingerprint: Option<String>,
+    pub(crate) error: Option<HostKeyFailure>,
+}
+
+pub(crate) async fn checked_handshake(
+    check: &tokio::sync::Mutex<HostKeyCheckResult>,
+    handshake: impl std::future::Future<Output = Result<client::Handle<ClientHandler>, russh::Error>>,
+) -> Result<client::Handle<ClientHandler>, SshError> {
+    match handshake.await {
+        Ok(handle) => Ok(handle),
+        Err(error) => match check.lock().await.error.clone() {
+            Some(HostKeyFailure::Verification(error)) => Err(SshError::HostKeyError(error)),
+            Some(HostKeyFailure::Rejected(host)) => Err(SshError::HostKeyRejected(host)),
+            Some(HostKeyFailure::TimedOut(host)) => Err(SshError::HostKeyDecisionTimeout(host)),
+            None => Err(SshError::ConnectionFailed(error.to_string())),
+        },
+    }
 }
 
 /// Errors that can occur during SSH operations.
@@ -43,6 +116,10 @@ pub enum SshError {
     /// Host key verification failure.
     #[error("Host key verification failed: {0}")]
     HostKeyError(String),
+    #[error("SSH key approval was cancelled for {0}")]
+    HostKeyRejected(String),
+    #[error("SSH key approval timed out for {0}")]
+    HostKeyDecisionTimeout(String),
     /// Proxy connection failure.
     #[error("Proxy error: {0}")]
     ProxyError(String),
@@ -68,6 +145,10 @@ pub struct ConnectionOptions {
     pub enable_compression: bool,
     /// Timeout in seconds for the initial TCP connection.
     pub connection_timeout_secs: u64,
+    pub host_key_prompt: Option<HostKeyPrompt>,
+    pub progress: Option<ConnectionProgress>,
+    pub known_hosts: Option<std::path::PathBuf>,
+    pub proxy: Option<super::proxy::ProxyConfig>,
 }
 
 impl Default for ConnectionOptions {
@@ -77,6 +158,10 @@ impl Default for ConnectionOptions {
             keep_alive_max_count: 3,
             enable_compression: false,
             connection_timeout_secs: 30,
+            host_key_prompt: None,
+            progress: None,
+            known_hosts: None,
+            proxy: None,
         }
     }
 }
@@ -90,13 +175,19 @@ pub struct ClientHandler {
     pub port: u16,
     /// Result of the host key verification.
     pub host_key_status: HostKeyStatus,
+    pub(crate) host_key_prompt: Option<HostKeyPrompt>,
+    pub(crate) progress: Option<ConnectionProgress>,
+    pub(crate) known_hosts: Option<std::path::PathBuf>,
+    host_key_timeout: std::time::Duration,
+    pub(crate) hop: Option<usize>,
+    accepted_key: Option<ssh_key::PublicKey>,
     /// Shared map for remote (-R) port forwarding routes.
     pub remote_forwards: RemoteForwardMap,
     /// X11 display used for X11 forwarding.
     #[cfg(unix)]
     pub x11_display: Option<Arc<super::x11::X11Display>>,
     /// Shared host key check result populated during `check_server_key`.
-    pub host_key_check: Arc<tokio::sync::Mutex<HostKeyCheckResult>>,
+    pub(crate) host_key_check: Arc<tokio::sync::Mutex<HostKeyCheckResult>>,
 }
 
 impl ClientHandler {
@@ -106,6 +197,12 @@ impl ClientHandler {
             host,
             port,
             host_key_status: HostKeyStatus::Unknown,
+            host_key_prompt: None,
+            progress: None,
+            known_hosts: None,
+            host_key_timeout: std::time::Duration::from_secs(60),
+            hop: None,
+            accepted_key: None,
             remote_forwards: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             #[cfg(unix)]
             x11_display: None,
@@ -123,6 +220,12 @@ impl ClientHandler {
             host,
             port,
             host_key_status: HostKeyStatus::Unknown,
+            host_key_prompt: None,
+            progress: None,
+            known_hosts: None,
+            host_key_timeout: std::time::Duration::from_secs(60),
+            hop: None,
+            accepted_key: None,
             remote_forwards,
             #[cfg(unix)]
             x11_display: None,
@@ -141,6 +244,12 @@ impl ClientHandler {
             host,
             port,
             host_key_status: HostKeyStatus::Unknown,
+            host_key_prompt: None,
+            progress: None,
+            known_hosts: None,
+            host_key_timeout: std::time::Duration::from_secs(60),
+            hop: None,
+            accepted_key: None,
             remote_forwards,
             x11_display: Some(x11_display),
             host_key_check: Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default())),
@@ -155,35 +264,95 @@ impl client::Handler for ClientHandler {
         &mut self,
         server_public_key: &ssh_key::PublicKey,
     ) -> Result<bool, Self::Error> {
-        let status = super::host_keys::verify_host_key(&self.host, self.port, server_public_key);
-        match status {
-            HostKeyStatus::Trusted => {
-                tracing::debug!(host = %self.host, port = self.port, "Host key trusted");
-                self.host_key_status = HostKeyStatus::Trusted;
-                Ok(true)
+        let progress = self.progress.take();
+        report(progress.as_ref(), ConnectionPhase::Verifying);
+        let Some(fingerprint) = compute_fingerprint(server_public_key) else {
+            return Ok(false);
+        };
+        let location = format!("{}:{}", self.host, self.port);
+        let verifier = match &self.known_hosts {
+            Some(path) => super::host_keys::HostKeyVerifier::load_from(path.clone()),
+            None => super::host_keys::HostKeyVerifier::load(),
+        };
+        let verification = verifier.and_then(|verifier| {
+            verifier.verify_with_hashed_hosts(&self.host, self.port, server_public_key)
+        });
+
+        let (status, error) = match verification {
+            Err(error) => (
+                HostKeyStatus::Unknown,
+                Some(HostKeyFailure::Verification(format!(
+                    "Cannot read known hosts: {error}"
+                ))),
+            ),
+            Ok(HostKeyStatus::Changed) => (
+                HostKeyStatus::Changed,
+                Some(HostKeyFailure::Verification(format!(
+                    "Key for {location} changed ({fingerprint}). Verify the replacement outside SlopSSH before updating known_hosts."
+                ))),
+            ),
+            Ok(HostKeyStatus::Trusted) => (HostKeyStatus::Trusted, None),
+            Ok(HostKeyStatus::Unknown) if self.accepted_key.as_ref() == Some(server_public_key) => {
+                (HostKeyStatus::Trusted, None)
             }
-            HostKeyStatus::Changed => {
-                tracing::warn!(host = %self.host, port = self.port, "Host key changed — possible MITM attack");
-                self.host_key_status = HostKeyStatus::Changed;
-                Ok(false)
-            }
-            HostKeyStatus::Unknown => {
-                tracing::info!(host = %self.host, port = self.port, "Unknown host key — pending user confirmation");
-                self.host_key_status = HostKeyStatus::Unknown;
-                if let Ok(key_bytes) = server_public_key.to_bytes() {
-                    let fingerprint = compute_fingerprint(server_public_key);
-                    let key_type = key_type_name(server_public_key).to_string();
-                    let mut check = self.host_key_check.lock().await;
-                    *check = HostKeyCheckResult {
-                        status: "Unknown".to_string(),
-                        fingerprint,
-                        pending_key_bytes: Some(key_bytes.to_vec()),
-                        pending_key_type: Some(key_type),
-                    };
+            Ok(HostKeyStatus::Unknown) => {
+                let question = HostKeyQuestion {
+                    host: self.host.clone(),
+                    port: self.port,
+                    hop: self.hop,
+                    fingerprint: fingerprint.clone(),
+                    algorithm: key_type_name(server_public_key).to_owned(),
+                };
+                let decision = self.host_key_prompt.as_ref().map(|prompt| {
+                    report(progress.as_ref(), ConnectionPhase::AwaitingDecision);
+                    tokio::time::timeout(self.host_key_timeout, (prompt.0)(question))
+                });
+                let decision = if let Some(decision) = decision {
+                    decision
+                        .await
+                        .map_err(|_| HostKeyFailure::TimedOut(location.clone()))
+                } else {
+                    Err(HostKeyFailure::Verification(format!(
+                        "Approval required for the SSH key of {location} ({fingerprint})."
+                    )))
+                };
+                match decision {
+                    Err(error) => (HostKeyStatus::Unknown, Some(error)),
+                    Ok(HostKeyDecision::Reject) => (
+                        HostKeyStatus::Unknown,
+                        Some(HostKeyFailure::Rejected(location.clone())),
+                    ),
+                    Ok(HostKeyDecision::TrustOnce) => (HostKeyStatus::Trusted, None),
+                    Ok(HostKeyDecision::Remember) => match super::host_keys::remember_host_key(
+                        self.known_hosts.as_deref(),
+                        &self.host,
+                        self.port,
+                        server_public_key,
+                    ) {
+                        Ok(()) => (HostKeyStatus::Trusted, None),
+                        Err(error) => (
+                            HostKeyStatus::Unknown,
+                            Some(HostKeyFailure::Verification(format!(
+                                "Could not remember key for {location}: {error}"
+                            ))),
+                        ),
+                    },
                 }
-                Ok(true)
             }
+        };
+        let approved = error.is_none();
+        if approved {
+            self.accepted_key = Some(server_public_key.clone());
+            self.host_key_prompt = None;
         }
+        let status_label = format!("{status:?}");
+        self.host_key_status = status;
+        *self.host_key_check.lock().await = HostKeyCheckResult {
+            status: status_label,
+            fingerprint: Some(fingerprint),
+            error,
+        };
+        Ok(approved)
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -276,6 +445,7 @@ async fn forward_channel_tcp(
 /// An established SSH connection with associated session metadata.
 pub struct SshConnection {
     pub(crate) handle: Option<Arc<client::Handle<ClientHandler>>>,
+    pub(crate) jump_handles: Vec<client::Handle<ClientHandler>>,
     pub(crate) session_info: SessionInfo,
     pub(crate) connected: bool,
     pub(crate) remote_forwards: RemoteForwardMap,
@@ -347,6 +517,9 @@ impl SshConnection {
                 display.clone(),
             );
             h.host_key_check = host_key_check.clone();
+            h.host_key_prompt = options.host_key_prompt.clone();
+            h.progress = options.progress.clone();
+            h.known_hosts = options.known_hosts.clone();
             h
         } else {
             let mut h = ClientHandler::with_remote_forwards(
@@ -355,6 +528,9 @@ impl SshConnection {
                 remote_forwards.clone(),
             );
             h.host_key_check = host_key_check.clone();
+            h.host_key_prompt = options.host_key_prompt.clone();
+            h.progress = options.progress.clone();
+            h.known_hosts = options.known_hosts.clone();
             h
         };
         #[cfg(not(unix))]
@@ -365,6 +541,9 @@ impl SshConnection {
                 remote_forwards.clone(),
             );
             h.host_key_check = host_key_check.clone();
+            h.host_key_prompt = options.host_key_prompt.clone();
+            h.progress = options.progress.clone();
+            h.known_hosts = options.known_hosts.clone();
             h
         };
 
@@ -372,19 +551,22 @@ impl SshConnection {
         let port = session_info.port;
         let username = session_info.username.clone();
 
-        let mut session = client::connect(
-            Arc::new(config),
-            (&*session_info.host, session_info.port),
-            handler,
+        let socket = tokio::time::timeout(
+            std::time::Duration::from_secs(options.connection_timeout_secs),
+            TcpStream::connect((&*host, port)),
         )
         .await
-        .map_err(|e| {
-            tracing::warn!(host = %host, port, error = %e, "SSH connection failed");
-            SshError::ConnectionFailed(e.to_string())
-        })?;
+        .map_err(|_| SshError::Timeout)?
+        .map_err(|error| SshError::ConnectionFailed(error.to_string()))?;
+        let mut session = checked_handshake(
+            &host_key_check,
+            client::connect_stream(Arc::new(config), socket, handler),
+        )
+        .await?;
 
         tracing::debug!(host = %host, port, "TCP connection established, authenticating");
 
+        report(options.progress.as_ref(), ConnectionPhase::Authenticating);
         let auth_ok = match &auth_method {
             AuthMethod::Password { password } => session
                 .authenticate_password(&session_info.username, password)
@@ -453,6 +635,7 @@ impl SshConnection {
 
         Ok(Self {
             handle: Some(Arc::new(session)),
+            jump_handles: Vec::new(),
             session_info,
             connected: true,
             remote_forwards,
@@ -510,6 +693,9 @@ impl SshConnection {
                 display.clone(),
             );
             h.host_key_check = host_key_check.clone();
+            h.host_key_prompt = options.host_key_prompt.clone();
+            h.progress = options.progress.clone();
+            h.known_hosts = options.known_hosts.clone();
             h
         } else {
             let mut h = ClientHandler::with_remote_forwards(
@@ -518,6 +704,9 @@ impl SshConnection {
                 remote_forwards.clone(),
             );
             h.host_key_check = host_key_check.clone();
+            h.host_key_prompt = options.host_key_prompt.clone();
+            h.progress = options.progress.clone();
+            h.known_hosts = options.known_hosts.clone();
             h
         };
         #[cfg(not(unix))]
@@ -528,18 +717,27 @@ impl SshConnection {
                 remote_forwards.clone(),
             );
             h.host_key_check = host_key_check.clone();
+            h.host_key_prompt = options.host_key_prompt.clone();
+            h.progress = options.progress.clone();
+            h.known_hosts = options.known_hosts.clone();
             h
         };
 
-        let tcp_stream =
-            super::proxy::connect_via_proxy(&session_info.host, session_info.port, &proxy)
-                .await
-                .map_err(|e| SshError::ProxyError(e.to_string()))?;
+        let tcp_stream = tokio::time::timeout(
+            std::time::Duration::from_secs(options.connection_timeout_secs),
+            super::proxy::connect_via_proxy(&session_info.host, session_info.port, &proxy),
+        )
+        .await
+        .map_err(|_| SshError::Timeout)?
+        .map_err(|error| SshError::ProxyError(error.to_string()))?;
 
-        let mut session = client::connect_stream(Arc::new(config), tcp_stream, handler)
-            .await
-            .map_err(|e| SshError::ConnectionFailed(e.to_string()))?;
+        let mut session = checked_handshake(
+            &host_key_check,
+            client::connect_stream(Arc::new(config), tcp_stream, handler),
+        )
+        .await?;
 
+        report(options.progress.as_ref(), ConnectionPhase::Authenticating);
         let auth_ok = match &auth_method {
             AuthMethod::Password { password } => session
                 .authenticate_password(&session_info.username, password)
@@ -605,6 +803,7 @@ impl SshConnection {
 
         Ok(Self {
             handle: Some(Arc::new(session)),
+            jump_handles: Vec::new(),
             session_info,
             connected: true,
             remote_forwards,
@@ -628,18 +827,24 @@ impl SshConnection {
     pub async fn disconnect(&mut self) -> Result<(), SshError> {
         let host = self.session_info.host.clone();
         let port = self.session_info.port;
-        if let Some(handle) = self.handle.take() {
+        let result = if let Some(handle) = self.handle.take() {
             handle
                 .disconnect(Disconnect::ByApplication, "", "")
                 .await
-                .map_err(|e| {
-                    tracing::warn!(host = %host, port, error = %e, "SSH disconnect failed");
-                    SshError::ConnectionFailed(e.to_string())
-                })?;
-            tracing::info!(host = %host, port, "SSH disconnected");
+                .map_err(|error| {
+                    tracing::warn!(%host, port, %error, "SSH disconnect failed");
+                    SshError::ConnectionFailed(error.to_string())
+                })
+        } else {
+            Ok(())
+        };
+        for hop in self.jump_handles.drain(..).rev() {
+            if let Err(error) = hop.disconnect(Disconnect::ByApplication, "", "").await {
+                tracing::debug!(%error, "Jump host disconnect failed");
+            }
         }
         self.connected = false;
-        Ok(())
+        result
     }
 
     /// Returns a reference to the session metadata.
@@ -669,6 +874,113 @@ fn load_key_pair_with_passphrase(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn ssh_waits_for_host_key_decision_before_password_authentication() {
+        use russh::{
+            keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey, KeypairData},
+            server,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::{io::duplex, sync::oneshot, time::timeout};
+
+        struct TestServer(Arc<AtomicUsize>);
+        impl server::Handler for TestServer {
+            type Error = russh::Error;
+
+            async fn auth_password(
+                &mut self,
+                _user: &str,
+                _password: &str,
+            ) -> Result<server::Auth, Self::Error> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(server::Auth::Accept)
+            }
+        }
+
+        for decision in [
+            Some(HostKeyDecision::Reject),
+            Some(HostKeyDecision::TrustOnce),
+            None,
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (client_io, server_io) = duplex(65_536);
+            let config = Arc::new(server::Config {
+                keys: vec![
+                    PrivateKey::new(
+                        KeypairData::Ed25519(Ed25519Keypair::from(Ed25519PrivateKey::from_bytes(
+                            &[42; 32],
+                        ))),
+                        "test fixture",
+                    )
+                    .unwrap(),
+                ],
+                ..Default::default()
+            });
+            let server_calls = calls.clone();
+            let server = tokio::spawn(async move {
+                server::run_stream(config, server_io, TestServer(server_calls))
+                    .await
+                    .unwrap()
+                    .await
+            });
+
+            let (prompted, prompt_rx) = oneshot::channel();
+            let (reply, reply_rx) = oneshot::channel();
+            let pending = std::sync::Mutex::new(Some((prompted, reply_rx)));
+            let mut handler = ClientHandler::new(format!("{}.invalid", uuid::Uuid::new_v4()), 22);
+            if decision.is_none() {
+                handler.host_key_timeout = std::time::Duration::from_millis(100);
+            }
+            handler.host_key_prompt = Some(HostKeyPrompt(Arc::new(move |question| {
+                let (prompted, reply_rx) = pending.lock().unwrap().take().unwrap();
+                let _ = prompted.send(question);
+                Box::pin(async move { reply_rx.await.unwrap() })
+            })));
+            let attempt = tokio::spawn(async move {
+                let check = handler.host_key_check.clone();
+                let mut handle = checked_handshake(
+                    &check,
+                    client::connect_stream(Arc::new(client::Config::default()), client_io, handler),
+                )
+                .await?;
+                handle
+                    .authenticate_password("fixture", "fixture-password")
+                    .await
+                    .map(|result| result.success())
+                    .map_err(|error| SshError::AuthFailed(error.to_string()))
+            });
+
+            let question = timeout(std::time::Duration::from_secs(5), prompt_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(question.fingerprint.starts_with("SHA256:"));
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            if let Some(decision) = decision {
+                reply.send(decision).unwrap();
+            }
+            let outcome = timeout(std::time::Duration::from_secs(5), attempt)
+                .await
+                .unwrap()
+                .unwrap();
+            match decision {
+                Some(HostKeyDecision::Reject) | None => {
+                    assert!(matches!(
+                        outcome,
+                        Err(SshError::HostKeyRejected(_) | SshError::HostKeyDecisionTimeout(_))
+                    ));
+                    assert_eq!(calls.load(Ordering::SeqCst), 0);
+                }
+                Some(HostKeyDecision::TrustOnce) => {
+                    assert!(outcome.unwrap());
+                    assert_eq!(calls.load(Ordering::SeqCst), 1);
+                }
+                Some(HostKeyDecision::Remember) => unreachable!(),
+            }
+            server.abort();
+        }
+    }
+
     #[test]
     fn test_connection_options_default() {
         let opts = ConnectionOptions::default();
@@ -685,6 +997,10 @@ mod tests {
             keep_alive_max_count: 5,
             enable_compression: true,
             connection_timeout_secs: 60,
+            host_key_prompt: None,
+            progress: None,
+            known_hosts: None,
+            proxy: None,
         };
         let cloned = opts.clone();
         assert_eq!(cloned.keep_alive_interval_secs, Some(120));

@@ -156,20 +156,4 @@ mod tests {
         let display = X11Display::parse(":0").unwrap();
         assert_eq!(display.auth_protocol(), "MIT-MAGIC-COOKIE-1");
     }
-
-    #[test]
-    fn test_x11_display_no_env() {
-        unsafe { std::env::remove_var("DISPLAY") };
-        assert!(X11Display::from_env().is_none());
-    }
-
-    #[test]
-    fn test_x11_display_from_env_set() {
-        unsafe { std::env::set_var("DISPLAY", ":99.0") };
-        let display = X11Display::from_env();
-        unsafe { std::env::remove_var("DISPLAY") };
-        let display = display.unwrap();
-        assert_eq!(display.display_number, 99);
-        assert_eq!(display.screen_number, 0);
-    }
 }

@@ -126,7 +126,7 @@
     if (!targetProcess || !sessionId) return
     killing = true
     try {
-      await api.remoteExec(sessionId, `kill -${killSignal} ${targetProcess.pid} 2>&1`, 5)
+      await api.signalRemoteProcess(sessionId, Number(targetProcess.pid), Number(killSignal))
       targetProcess = null
       await refresh()
     } catch (e) {

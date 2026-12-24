@@ -5,12 +5,18 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Test & Lint
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  version:
+    name: Verify release version
     runs-on: ubuntu-latest
 
     steps:
@@ -46,58 +52,16 @@ jobs:
             exit 1
           fi
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev libayatana-appindicator3-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache cargo registry
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run Rust tests
-        run: cargo test --workspace
-
-      - name: Run frontend tests
-        working-directory: frontend
-        run: npm test
-
-      - name: Check frontend
-        working-directory: frontend
-        run: npm run check
-
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-
   build-linux:
     name: Build Linux
     runs-on: ubuntu-latest
-    needs: test
+    needs: [verify, version]
 
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
 
       - name: Install system dependencies
         run: |
@@ -122,7 +86,7 @@ jobs:
         run: npm ci
 
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "^2"
+        run: cargo install tauri-cli --locked --version 2.11.0
 
       - name: Build frontend
         working-directory: frontend
@@ -134,12 +98,7 @@ jobs:
       - name: Build Tauri app
         working-directory: crates/slopssh-tauri
         run: |
-          for i in 1 2 3; do
-            cargo tauri build --config '{"build":{"beforeBuildCommand":""}}' && break
-            echo "Build attempt $i failed, retrying..."
-            rm -rf ../../target/release/bundle/appimage
-            sleep 5
-          done
+          bash ../../scripts/retry.sh 3 cargo tauri build --config '{"build":{"beforeBuildCommand":""}}' -- --locked
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -157,10 +116,13 @@ jobs:
   build-windows:
     name: Build Windows
     runs-on: windows-latest
-    needs: test
+    needs: [verify, version]
 
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -180,7 +142,7 @@ jobs:
         run: npm ci
 
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "^2"
+        run: cargo install tauri-cli --locked --version 2.11.0
 
       - name: Build frontend
         working-directory: frontend
@@ -193,7 +155,7 @@ jobs:
       - name: Build Tauri app
         working-directory: crates/slopssh-tauri
         shell: bash
-        run: cargo tauri build --config '{"build":{"beforeBuildCommand":""}}'
+        run: cargo tauri build --config '{"build":{"beforeBuildCommand":""}}' -- --locked
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -209,10 +171,14 @@ jobs:
         shell: bash
         run: rm -rf target/release/bundle
 
+  build-arch:
+    needs: [verify, version]
+    uses: ./.github/workflows/build-arch.yml
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-windows, build-arch]
     permissions:
       contents: write
 
@@ -231,40 +197,21 @@ jobs:
           name: windows-artifacts
           path: artifacts/windows
 
-      - name: Clean stale release assets on GitHub
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Checking for stale assets in release ${GITHUB_REF_NAME} (current version: ${VERSION})..."
-          STALE_ASSETS=$(gh release view "${GITHUB_REF_NAME}" --repo "${{ github.repository }}" --json assets --jq -r '.assets[]? | select(.name | contains("'"$VERSION"'") | not) | .name' 2>/dev/null || true)
-          for asset in $STALE_ASSETS; do
-            if [ -n "$asset" ]; then
-              echo "Removing stale asset from release: $asset"
-              gh release delete-asset "${GITHUB_REF_NAME}" "$asset" --repo "${{ github.repository }}" --yes || true
-            fi
-          done
+      - name: Download Arch artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-artifacts
+          path: artifacts/arch
 
-      - name: Filter local artifacts by current version
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Ensuring only version ${VERSION} artifacts are uploaded..."
-          find artifacts -type f ! -name "*${VERSION}*" -exec echo "Removing stale artifact: {}" \; -exec rm -f {} +
-          echo "Artifacts to publish:"
-          find artifacts -type f
-          COUNT=$(find artifacts -type f | wc -l)
-          if [ "$COUNT" -eq 0 ]; then
-            echo "::error::No artifacts found matching version ${VERSION} to publish!"
-            exit 1
-          fi
+      - name: Verify the exact release artifact set
+        run: python3 scripts/check-release-artifacts.py "${GITHUB_REF_NAME#v}" artifacts
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           name: SlopSSH ${{ github.ref_name }}
-          draft: false
-          prerelease: false
+          draft: true
+          prerelease: true
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
@@ -272,3 +219,4 @@ jobs:
             artifacts/linux/**/*.AppImage
             artifacts/windows/**/*.exe
             artifacts/windows/**/*.msi
+            artifacts/arch/**/*.pkg.tar.zst

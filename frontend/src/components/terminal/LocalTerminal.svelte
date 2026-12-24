@@ -20,8 +20,33 @@
   let terminalEl: HTMLDivElement | undefined = $state()
   let terminal: Terminal | undefined = $state()
   let fitAddon: FitAddon | undefined = $state()
+  let launchError = $state('')
+  let opening = $state(false)
+
+  async function openShell(useSystemShell = false) {
+    if (!terminal || disposed || opening) return
+    opening = true
+    launchError = ''
+    exited = false
+    try {
+      await api.localTerminalOpen(channelId, terminal.cols, terminal.rows, useSystemShell)
+      if (disposed) {
+        await api.localTerminalClose(channelId)
+        return
+      }
+      connected = !exited
+      terminal.focus()
+    } catch (reason) {
+      if (!disposed) launchError = String(reason)
+    } finally {
+      opening = false
+    }
+  }
+
   let connected = $state(false)
-  let unlisten: (() => void) | undefined = $state()
+  const listeners: (() => void)[] = []
+  let disposed = false
+  let exited = false
   let contextmenuHandler: ((e: MouseEvent) => void) | undefined = $state()
 
   // Write batching for performance
@@ -149,18 +174,23 @@
     }
     terminalEl.addEventListener('contextmenu', contextmenuHandler)
 
-    unlisten = await listen<string>(`terminal-output-${channelId}`, (event) => {
-      const decoded = decodeBase64(event.payload)
-      scheduleWrite(decoded)
-    })
-
-    const { cols, rows } = terminal
     try {
-      await api.localTerminalOpen(channelId, cols, rows)
-      connected = true
-      terminal.focus()
+      const stopOutput = await listen<string>(`terminal-output-${channelId}`, ({ payload }) => {
+        if (!disposed) scheduleWrite(decodeBase64(payload))
+      })
+      if (disposed) { stopOutput(); return }
+      listeners.push(stopOutput)
+      const stopExit = await listen<number | null>(`local-terminal-exit-${channelId}`, ({ payload }) => {
+        exited = true
+        connected = false
+        const status = payload === null ? 'Shell exited' : `Shell exited with status ${payload}`
+        scheduleWrite(`\r\n[${status}]\r\n`)
+      })
+      if (disposed) { stopExit(); return }
+      listeners.push(stopExit)
+      await openShell()
     } catch (e) {
-      terminal.writeln(`\r\n\x1b[31mError: ${e}\x1b[0m`)
+      if (!disposed) terminal?.writeln(`\r\n\x1b[31mError: ${e}\x1b[0m`)
     }
   })
 
@@ -171,7 +201,8 @@
 
   onDestroy(() => {
     connected = false
-    unlisten?.()
+    disposed = true
+    for (const stop of listeners.splice(0)) stop()
     if (contextmenuHandler && terminalEl) {
       terminalEl.removeEventListener('contextmenu', contextmenuHandler)
     }
@@ -226,6 +257,12 @@
 </script>
 
 <div class="terminal-wrapper">
+  {#if launchError}
+    <div class="launch-error">
+      <p role="alert">{launchError}</p>
+      <button onclick={() => openShell(true)}>Open system shell</button>
+    </div>
+  {/if}
   <div class="terminal-container" bind:this={terminalEl}></div>
 </div>
 

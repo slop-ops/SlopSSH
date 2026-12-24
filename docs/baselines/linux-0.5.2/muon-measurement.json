@@ -1,0 +1,12 @@
+{
+  "binary_bytes": 40239579,
+  "window_ms": 1361,
+  "process_tree": [
+    {
+      "pid": 349769,
+      "name": "java",
+      "rss_kib": 117152,
+      "children": []
+    }
+  ]
+}

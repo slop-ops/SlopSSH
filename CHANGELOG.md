@@ -5,6 +5,17 @@ All notable changes to SlopSSH (Rust/Tauri rewrite) will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- Arch Linux x86_64 packages in CI and GitHub draft releases, with an AUR source recipe generator.
+
+### Changed
+- Release tags create draft prereleases after validating the full package set.
+- SSH checks unknown keys before authentication, including jump hosts. Credential storage uses memory when native keyring initialization fails.
+- Local terminals select a native default on Windows, report shell exit and release the child process on close.
+- Removed unverified updater downloads and privileged file commands from desktop IPC.
+
+### Documentation
+- Replaced the previous fix checklist with a production review, sprint plan and revised developer guides. Runtime behavior is unchanged.
 
 ## [0.5.2] - 2026-09-22
 

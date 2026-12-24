@@ -71,7 +71,8 @@ function matchesBinding(binding: ShortcutBinding, e: KeyboardEvent): boolean {
 function handleKeyDown(e: KeyboardEvent) {
   if (!enabled) return
 
-  const target = e.target as HTMLElement
+  const target = e.target
+  if (!(target instanceof HTMLElement) || target.closest('dialog[open]')) return
   if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
     if (e.key !== 'Escape') return
   }

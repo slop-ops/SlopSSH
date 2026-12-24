@@ -15,6 +15,7 @@ pub enum ProxyType {
 }
 
 /// Configuration for connecting through a proxy server.
+#[derive(Clone)]
 pub struct ProxyConfig {
     /// The proxy protocol to use.
     pub proxy_type: ProxyType,
@@ -28,26 +29,43 @@ pub struct ProxyConfig {
     pub password: Option<String>,
 }
 
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProxyConfig")
+            .field("proxy_type", &self.proxy_type)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Establishes a TCP connection to the target through the given proxy.
 pub async fn connect_via_proxy(
     target_host: &str,
     target_port: u16,
     proxy: &ProxyConfig,
 ) -> Result<TcpStream, std::io::Error> {
-    let addr = format!("{}:{}", proxy.host, proxy.port);
-    let mut stream = TcpStream::connect(&addr).await?;
+    if target_host.is_empty()
+        || target_host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid SSH target hostname",
+        ));
+    }
+    let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
 
     match proxy.proxy_type {
-        ProxyType::None => unreachable!(),
-        ProxyType::Http => {
-            connect_http_proxy(&mut stream, target_host, target_port, proxy).await?;
-            Ok(stream)
-        }
+        ProxyType::None => {}
+        ProxyType::Http => connect_http_proxy(&mut stream, target_host, target_port, proxy).await?,
         ProxyType::Socks5 => {
-            connect_socks5_proxy(&mut stream, target_host, target_port, proxy).await?;
-            Ok(stream)
+            connect_socks5_proxy(&mut stream, target_host, target_port, proxy).await?
         }
     }
+    Ok(stream)
 }
 
 /// Performs the HTTP CONNECT handshake, optionally with Basic auth.
@@ -59,10 +77,12 @@ async fn connect_http_proxy(
 ) -> Result<(), std::io::Error> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let mut request = format!(
-        "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n",
-        target_host, target_port, target_host, target_port
-    );
+    let authority = if target_host.contains(':') && !target_host.starts_with('[') {
+        format!("[{target_host}]:{target_port}")
+    } else {
+        format!("{target_host}:{target_port}")
+    };
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
 
     if let (Some(user), Some(pass)) = (&proxy.username, &proxy.password) {
         let credentials =
@@ -73,16 +93,35 @@ async fn connect_http_proxy(
     request.push_str("\r\n");
     stream.write_all(request.as_bytes()).await?;
 
-    let mut response = vec![0u8; 4096];
-    let n = stream.read(&mut response).await?;
-    let response_str = String::from_utf8_lossy(&response[..n]);
+    // Consume only the proxy header. The SSH banner may arrive in the same packet.
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+        if response.len() >= 8192 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP proxy header is too large",
+            ));
+        }
+        response.push(stream.read_u8().await?);
+    }
 
-    if response_str.contains("200") {
+    let status_line = response
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let mut fields = status_line.split(|byte| byte.is_ascii_whitespace());
+    let version = fields.next().unwrap_or_default();
+    let status = fields.find(|field| !field.is_empty()).unwrap_or_default();
+    if matches!(version, b"HTTP/1.0" | b"HTTP/1.1")
+        && status.len() == 3
+        && status[0] == b'2'
+        && status.iter().all(u8::is_ascii_digit)
+    {
         Ok(())
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::ConnectionRefused,
-            format!("Proxy connection failed: {}", response_str),
+            "HTTP proxy rejected the tunnel",
         ))
     }
 }
@@ -107,27 +146,31 @@ async fn connect_socks5_proxy(
     let mut buf = [0u8; 2];
     stream.read_exact(&mut buf).await?;
 
-    if buf[0] != 0x05 {
+    if buf != [0x05, auth_method] {
         return Err(std::io::Error::new(
-            std::io::ErrorKind::ConnectionRefused,
-            "Not a SOCKS5 proxy",
+            std::io::ErrorKind::PermissionDenied,
+            "The SOCKS5 proxy did not accept the requested authentication method",
         ));
     }
 
-    if buf[1] == 0x02
-        && let (Some(user), Some(pass)) = (&proxy.username, &proxy.password)
-    {
-        let user_bytes = user.as_bytes();
-        let pass_bytes = pass.as_bytes();
-        let mut auth_req = vec![0x01, user_bytes.len() as u8];
-        auth_req.extend_from_slice(user_bytes);
-        auth_req.push(pass_bytes.len() as u8);
-        auth_req.extend_from_slice(pass_bytes);
+    if auth_method == 0x02 {
+        let user = proxy.username.as_deref().unwrap_or_default().as_bytes();
+        let password = proxy.password.as_deref().unwrap_or_default().as_bytes();
+        if !(1..=255).contains(&user.len()) || !(1..=255).contains(&password.len()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid SOCKS5 credential length",
+            ));
+        }
+        let mut auth_req = vec![0x01, user.len() as u8];
+        auth_req.extend_from_slice(user);
+        auth_req.push(password.len() as u8);
+        auth_req.extend_from_slice(password);
         stream.write_all(&auth_req).await?;
 
         let mut auth_resp = [0u8; 2];
         stream.read_exact(&mut auth_resp).await?;
-        if auth_resp[1] != 0x00 {
+        if auth_resp != [0x01, 0x00] {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "SOCKS5 authentication failed",
@@ -135,21 +178,41 @@ async fn connect_socks5_proxy(
         }
     }
 
+    if target_host.len() > u8::MAX as usize {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "SOCKS5 target hostname is too long",
+        ));
+    }
     let host_bytes = target_host.as_bytes();
     let mut connect_req = vec![0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8];
     connect_req.extend_from_slice(host_bytes);
     connect_req.extend_from_slice(&target_port.to_be_bytes());
     stream.write_all(&connect_req).await?;
 
-    let mut resp = [0u8; 10];
+    let mut resp = [0u8; 4];
     stream.read_exact(&mut resp).await?;
 
-    if resp[1] != 0x00 {
+    if resp[0] != 0x05 || resp[1] != 0x00 || resp[2] != 0x00 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::ConnectionRefused,
-            format!("SOCKS5 connect failed: status {}", resp[1]),
+            "SOCKS5 proxy rejected the tunnel",
         ));
     }
+
+    let bound_length = match resp[3] {
+        0x01 => 4,
+        0x03 => usize::from(stream.read_u8().await?),
+        0x04 => 16,
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid SOCKS5 bound address",
+            ));
+        }
+    };
+    let mut bound = vec![0; bound_length + 2];
+    stream.read_exact(&mut bound).await?;
 
     Ok(())
 }

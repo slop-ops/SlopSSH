@@ -25,6 +25,16 @@ export interface SessionInfo {
   last_connected: string | null
 }
 
+export type ShellChoice = 'system' | 'custom' | 'wsl' | 'git_bash'
+
+export interface ShellProfile {
+  choice: ShellChoice
+  executable: string
+  args: string[]
+  directory: string
+  environment: Record<string, string>
+}
+
 export interface Settings {
   language: string
   theme: string
@@ -32,6 +42,7 @@ export interface Settings {
   font_size: number
   terminal_scrollback: number
   terminal_copy_on_select: boolean
+  local_shell: ShellProfile
   show_hidden_files: boolean
   default_edit_command: string
   external_editor: string
@@ -175,6 +186,15 @@ export interface SshConfigHost {
   remote_command: string | null
   extra_options: Record<string, string>
 }
+
+export type ConnectionPhase =
+  | 'resolving'
+  | 'verifying'
+  | 'awaiting_decision'
+  | 'authenticating'
+  | 'connected'
+  | 'cancelled'
+  | 'failed'
 
 export interface ConnectResult {
   session_id: string

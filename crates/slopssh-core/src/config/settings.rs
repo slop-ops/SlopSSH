@@ -20,6 +20,7 @@ pub struct Settings {
     pub terminal_scrollback: u32,
     /// Whether selected text is automatically copied to the clipboard.
     pub terminal_copy_on_select: bool,
+    pub local_shell: crate::local_terminal::profile::ShellProfile,
     /// Whether to show hidden files in the file browser.
     pub show_hidden_files: bool,
     /// Default editor command for remote file editing.
@@ -53,6 +54,7 @@ impl Default for Settings {
             font_size: 14,
             terminal_scrollback: 10000,
             terminal_copy_on_select: true,
+            local_shell: Default::default(),
             show_hidden_files: false,
             default_edit_command: "nano".to_string(),
             external_editor: String::new(),

@@ -23,6 +23,7 @@ crates/slopssh-tauri/gen/
 .idea/
 .vscode/
 PLAN.md
+!/PLAN.md
 *.plan.md
 TODO.md
 agent/

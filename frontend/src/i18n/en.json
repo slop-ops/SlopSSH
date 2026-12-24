@@ -8,6 +8,15 @@
     "localTerminal": "Local",
     "newTab": "Tab {count}"
   },
+  "connectionPhase": {
+    "resolving": "Connecting to SSH host…",
+    "verifying": "Verifying SSH host key…",
+    "awaiting_decision": "Waiting for host key approval…",
+    "authenticating": "Authenticating…",
+    "connected": "Connected",
+    "cancelled": "Connection cancelled",
+    "failed": "Connection failed"
+  },
   "sidebar": {
     "sessions": "Saved Hosts",
     "activeSessions": "Active Sessions",

@@ -17,7 +17,7 @@
   import * as api from '$lib/api/invoke'
   import { clearSessionCache } from '$lib/utils/toolCache'
   import { getNextTerminalTitle, placeAdjacent } from '$lib/utils/tabs'
-  import type { TabState, SavedTab, SessionInfo, SessionFolder } from '$lib/types'
+  import type { ConnectionPhase, TabState, SavedTab, SessionInfo, SessionFolder } from '$lib/types'
 
   interface Tab {
     id: string
@@ -89,7 +89,8 @@ class Workspace implements SessionWorkspace {
   let isDragging = $state(false)
   let disconnectedSessionIds = $state<Set<string>>(new Set())
   let reconnectingSessionId = $state<string | null>(null)
-  let reconnectError = $state<string>('')
+  let reconnectError = $state<{ sessionId: string; message: string } | null>(null)
+  let reconnectPhase = $state<ConnectionPhase>('resolving')
   let localTabs: Tab[] = $state([])
   let localActiveTabId = $state('')
   let workspaces: Map<string, SessionWorkspace> = $state(new Map())
@@ -342,10 +343,12 @@ class Workspace implements SessionWorkspace {
   }
 
   async function handleReconnectSession(sessionId: string) {
+    if (reconnectingSessionId) return
     reconnectingSessionId = sessionId
-    reconnectError = ''
+    reconnectError = null
+    reconnectPhase = 'resolving'
     try {
-      await api.sshConnect(sessionId)
+      await api.sshConnect(sessionId, undefined, undefined, (phase) => { reconnectPhase = phase })
       disconnectedSessionIds.delete(sessionId)
       disconnectedSessionIds = new Set(disconnectedSessionIds)
       const targetWs = workspaces.get(sessionId)
@@ -354,7 +357,7 @@ class Workspace implements SessionWorkspace {
         workspaces = new Map(workspaces)
       }
     } catch (e) {
-      reconnectError = String(e)
+      reconnectError = { sessionId, message: String(e) }
     } finally {
       reconnectingSessionId = null
     }
@@ -806,18 +809,18 @@ class Workspace implements SessionWorkspace {
                 <span class="disconnect-icon">&#9888;</span>
                 <div class="disconnect-message">
                   <strong>{t('sessionTab.disconnected')}</strong>
-                  {#if reconnectError && reconnectingSessionId === workspace.sessionId}
-                    <span class="disconnect-detail"> — {reconnectError}</span>
+                  {#if reconnectError?.sessionId === workspace.sessionId}
+                    <span class="disconnect-detail"> — {reconnectError.message}</span>
                   {/if}
                 </div>
               </div>
               <div class="disconnect-banner-actions">
                 <button
                   class="reconnect-btn"
-                  disabled={reconnectingSessionId === workspace.sessionId}
+                  disabled={reconnectingSessionId !== null}
                   onclick={() => handleReconnectSession(workspace.sessionId)}
                 >
-                  {reconnectingSessionId === workspace.sessionId ? t('sessionTab.reconnecting') : t('sessionTab.reconnect')}
+                  {reconnectingSessionId === workspace.sessionId ? t(`connectionPhase.${reconnectPhase}`) : t('sessionTab.reconnect')}
                 </button>
                 <button
                   class="disconnect-close-btn"

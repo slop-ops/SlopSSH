@@ -1,55 +1,18 @@
-# SlopSSH Example Plugins
+# Experimental Wasm guests
 
-This directory contains example WASM plugins for SlopSSH.
+The hello and k8s-context crates are independent Rust examples. Settings can discover files and manage metadata. There is no verified end-to-end path from enabling a guest to invoking its exports in the desktop app. Do not install untrusted modules or depend on a stable ABI.
 
-## Plugins
+## Compile an example
 
-### hello-world
-A simple example plugin that demonstrates the plugin API. Shows a markdown panel in the UI.
+From the repository root with rustup-managed Rust run
 
-### k8s-context
-Displays the current Kubernetes context in the status bar. Runs `kubectl config current-context` on the connected remote host.
-
-## Building
-
-```bash
-# Build all plugins (from project root)
-./scripts/build-plugins.sh
-
-# Build individual plugin
-cd crates/slopssh-plugins/hello
-cargo build --release --target wasm32-unknown-unknown
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path crates/slopssh-plugins/hello/Cargo.toml --release --target wasm32-unknown-unknown
 ```
 
-## Installing
+With default Cargo paths inspect `hello/target/wasm32-unknown-unknown/release/` under this directory. Substitute `k8s-context` for the other example. Building a module does not install it. Avoid `scripts/build-plugins.sh` until corrected. Its successful Wasm branch skips copying and its fallback attempts to rename native code.
 
-Place the compiled `.wasm` files in `~/.config/slopssh/plugins/`:
+## Integration work
 
-```bash
-mkdir -p ~/.config/slopssh/plugins/
-cp target/wasm32-unknown-unknown/release/hello_world.wasm ~/.config/slopssh/plugins/
-```
-
-Then restart SlopSSH and enable the plugin in Settings > Plugins.
-
-## Plugin API
-
-Each plugin exports these C ABI functions:
-
-- `plugin_manifest()` - Returns JSON with plugin metadata
-- `on_session_connect(session_id, len)` - Called when SSH session connects
-- `on_session_disconnect(session_id, len)` - Called when SSH session disconnects
-- `render_panel()` - Returns JSON with panel content (if `render_panel` capability)
-
-### Manifest Format
-
-```json
-{
-  "id": "my-plugin",
-  "name": "My Plugin",
-  "version": "0.1.0",
-  "description": "Plugin description",
-  "author": "Author Name",
-  "capabilities": ["execute_command", "show_notification", "render_panel"]
-}
-```
+Compare [hello exports](hello/src/lib.rs) with [discovery](../slopssh-core/src/plugin/host.rs), [loader](../slopssh-core/src/plugin/loader.rs) and [commands](../slopssh-tauri/src/commands/plugin_cmds.rs). The example exports a manifest pointer, while the host synthesizes metadata. A future host needs a versioned memory contract, checked lengths, explicit ownership, permission checks per call and bounded execution. Start with one harmless event and a notification. See [the plugin sprint](../../PLAN.md#s10--plugin-preview).

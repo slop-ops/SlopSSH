@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::auth::AuthMethod;
 use super::channel::ShellChannel;
 use super::connection::{
-    ClientHandler, ConnectionOptions, HostKeyCheckResult, RemoteForwardMap, SshConnection, SshError,
+    ClientHandler, ConnectionOptions, RemoteForwardMap, SshConnection, SshError,
 };
 use crate::session::info::SessionInfo;
 
@@ -21,14 +21,6 @@ pub struct ConnectResult {
     pub host_key_fingerprint: Option<String>,
 }
 
-/// A host key awaiting user acceptance, held temporarily during connection.
-struct PendingHostKey {
-    host: String,
-    port: u16,
-    key_bytes: Vec<u8>,
-    key_type: String,
-}
-
 /// An active SSH session with its connection, shell channels, and read loops.
 struct ActiveSession {
     connection: SshConnection,
@@ -36,8 +28,9 @@ struct ActiveSession {
     read_loop_handles: HashMap<String, tokio::task::JoinHandle<()>>,
     #[cfg(unix)]
     x11_display: Option<Arc<super::x11::X11Display>>,
-    pending_host_key: Option<PendingHostKey>,
 }
+
+pub struct EstablishedSession(ActiveSession);
 
 /// Manages multiple concurrent SSH sessions, their shell channels, and lifecycle.
 pub struct SessionManager {
@@ -64,7 +57,7 @@ impl SessionManager {
             keep_alive_interval_secs: Some(60),
             keep_alive_max_count: 3,
             enable_compression,
-            connection_timeout_secs: 30,
+            ..Default::default()
         };
         self.connect_with_options(session_info, auth_method, options, jump_credentials)
             .await
@@ -78,6 +71,19 @@ impl SessionManager {
         options: ConnectionOptions,
         jump_credentials: &HashMap<String, String>,
     ) -> Result<ConnectResult, SshError> {
+        let (result, session) =
+            Self::establish(session_info, auth_method, options, jump_credentials).await?;
+        self.install(result.session_id.clone(), session).await;
+        Ok(result)
+    }
+
+    /// Establishes a connection without borrowing the live session registry.
+    pub async fn establish(
+        session_info: SessionInfo,
+        auth_method: AuthMethod,
+        options: ConnectionOptions,
+        jump_credentials: &HashMap<String, String>,
+    ) -> Result<(ConnectResult, EstablishedSession), SshError> {
         let id = session_info.id.clone();
         let remote_forwards: RemoteForwardMap = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
 
@@ -88,53 +94,56 @@ impl SessionManager {
             None
         };
 
+        if options.proxy.is_some() && !session_info.jump_hosts.is_empty() {
+            return Err(SshError::ProxyError(
+                "Combining a proxy and jump hosts is not supported".into(),
+            ));
+        }
+        if options.proxy.is_none() && session_info.proxy_type != crate::session::ProxyType::None {
+            return Err(SshError::ProxyError(
+                "The configured proxy was not resolved".into(),
+            ));
+        }
+
         let connection = if !session_info.jump_hosts.is_empty() {
             let jump_hosts: Vec<super::jump_host::JumpHost> = session_info
                 .jump_hosts
                 .iter()
-                .filter_map(|jh| {
-                    serde_json::from_str(jh)
-                        .map_err(|e| {
-                            tracing::warn!(jump_host = jh, error = %e, "Malformed jump host JSON skipped");
-                            e
-                        })
-                        .ok()
+                .map(|jump| {
+                    serde_json::from_str(jump).map_err(|error| {
+                        SshError::Other(format!("Invalid jump host configuration: {error}"))
+                    })
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
 
-            if jump_hosts.is_empty() {
-                SshConnection::connect_with_options(
-                    session_info,
-                    auth_method,
-                    options,
-                    remote_forwards.clone(),
-                )
-                .await?
-            } else {
-                let handle = super::jump_host::JumpHostTunnel::connect_via_jumps(
-                    &session_info,
-                    &auth_method,
-                    &jump_hosts,
-                    jump_credentials,
-                )
-                .await?;
+            let tunnel = super::jump_host::JumpHostTunnel::connect_via_jumps(
+                &session_info,
+                &auth_method,
+                &jump_hosts,
+                jump_credentials,
+                &options,
+            )
+            .await?;
 
-                let host_key_check =
-                    Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default()));
-                let mut conn = SshConnection {
-                    handle: None,
-                    session_info: crate::session::info::SessionInfo::default(),
-                    connected: false,
-                    remote_forwards: remote_forwards.clone(),
-                    #[cfg(unix)]
-                    x11_display: x11_display.clone(),
-                    host_key_check: host_key_check.clone(),
-                };
-                conn.handle = Some(Arc::new(handle));
-                conn.session_info = session_info;
-                conn.connected = true;
-                conn
+            SshConnection {
+                handle: Some(Arc::new(tunnel.target)),
+                jump_handles: tunnel.hops,
+                session_info,
+                connected: true,
+                remote_forwards: remote_forwards.clone(),
+                #[cfg(unix)]
+                x11_display: x11_display.clone(),
+                host_key_check: tunnel.key_check,
             }
+        } else if let Some(proxy) = options.proxy.clone() {
+            SshConnection::connect_via_proxy(
+                session_info,
+                auth_method,
+                proxy,
+                options,
+                remote_forwards.clone(),
+            )
+            .await?
         } else {
             SshConnection::connect_with_options(
                 session_info,
@@ -150,22 +159,6 @@ impl SessionManager {
             guard.clone()
         };
 
-        let pending_host_key = if check_result.status == "Unknown" {
-            check_result.pending_key_bytes.as_ref().and_then(|kb| {
-                check_result
-                    .pending_key_type
-                    .as_ref()
-                    .map(|kt| PendingHostKey {
-                        host: connection.session_info.host.clone(),
-                        port: connection.session_info.port,
-                        key_bytes: kb.clone(),
-                        key_type: kt.clone(),
-                    })
-            })
-        } else {
-            None
-        };
-
         let result = ConnectResult {
             session_id: id.clone(),
             host_key_status: check_result.status.clone(),
@@ -179,37 +172,21 @@ impl SessionManager {
             "SSH session connected"
         );
 
-        self.sessions.insert(
-            id,
-            ActiveSession {
+        Ok((
+            result,
+            EstablishedSession(ActiveSession {
                 connection,
                 shell_channels: HashMap::new(),
                 read_loop_handles: HashMap::new(),
                 #[cfg(unix)]
                 x11_display,
-                pending_host_key,
-            },
-        );
-        Ok(result)
+            }),
+        ))
     }
 
-    /// Accepts and persists an unknown host key for the given session.
-    pub async fn accept_host_key(&mut self, session_id: &str) -> Result<(), SshError> {
-        let session = self
-            .sessions
-            .get_mut(session_id)
-            .ok_or(SshError::NotConnected)?;
-        if let Some(pending) = session.pending_host_key.take() {
-            super::host_keys::add_host_key_raw(
-                &pending.host,
-                pending.port,
-                &pending.key_bytes,
-                &pending.key_type,
-            )
-            .map_err(|e| SshError::HostKeyError(e.to_string()))?;
-            tracing::info!(host = %pending.host, "Host key accepted and saved");
-        }
-        Ok(())
+    pub async fn install(&mut self, id: String, session: EstablishedSession) {
+        let _ = self.disconnect(&id).await;
+        self.sessions.insert(id, session.0);
     }
 
     /// Disconnects a session, closing all channels and releasing resources.
@@ -550,14 +527,6 @@ mod tests {
     async fn test_spawn_shell_read_loop_nonexistent() {
         let mut mgr = SessionManager::new();
         let result = mgr.spawn_shell_read_loop("nonexistent", "ch1", |_| {});
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), SshError::NotConnected));
-    }
-
-    #[tokio::test]
-    async fn test_accept_host_key_nonexistent() {
-        let mut mgr = SessionManager::new();
-        let result = mgr.accept_host_key("nonexistent").await;
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), SshError::NotConnected));
     }

@@ -85,10 +85,7 @@
     loadingFolders = true
     error = ''
     try {
-      // 5-second explicit timeout for folder drilldown
-      const safePath = path.replace(/"/g, '\\"')
-      const cmd = `du -h --max-depth=1 "${safePath}" 2>/dev/null | sort -rh | head -50`
-      const result = await api.remoteExec(sessionId, cmd, 5)
+      const result = await api.analyzeRemoteDirectory(sessionId, path)
       folderUsage = result.stdout
         .split('\n')
         .filter((l) => l.trim())

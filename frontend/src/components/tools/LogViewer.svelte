@@ -64,12 +64,7 @@
     loading = true
     error = ''
     try {
-      const safePath = logPath.replace(/"/g, '\\"')
-      const result = await api.remoteExec(
-        sessionId,
-        `tail -n ${lineCount} "${safePath}" 2>&1`,
-        10,
-      )
+      const result = await api.readLogTail(sessionId, logPath, lineCount)
       const rawLines = result.stdout.split('\n')
       if (result.exitCode !== 0 && rawLines.length <= 1) {
         error = result.stdout

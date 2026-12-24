@@ -6335,6 +6335,7 @@ dependencies = [
  "dirs",
  "keyring",
  "keyring-core",
+ "nix 0.28.0",
  "portable-pty",
  "reqwest",
  "russh",
@@ -6350,6 +6351,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wasmtime",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

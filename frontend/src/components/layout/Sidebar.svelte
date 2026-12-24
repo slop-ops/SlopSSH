@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { SvelteMap } from 'svelte/reactivity'
   import * as api from '$lib/api/invoke'
   import ImportDialog from '$components/session/ImportDialog.svelte'
   import PasswordDialog from '$components/session/PasswordDialog.svelte'
   import Icon from '$components/common/Icon.svelte'
   import { t } from '$lib/utils/i18n'
-  import type { SessionFolder, SessionInfo } from '$lib/types'
+  import type { ConnectionPhase, SessionFolder, SessionInfo } from '$lib/types'
 
   interface Tab {
     id: string
@@ -40,7 +41,7 @@
     collapsed?: boolean
   } = $props()
 
-  let connectingId = $state('')
+  const connectionPhases = new SvelteMap<string, ConnectionPhase>()
   let error = $state('')
   let passwordDialogSession = $state<{ id: string; name: string } | null>(null)
   let showNewFolder = $state(false)
@@ -62,12 +63,13 @@
     }
   }
 
-  async function connect(id: string, name: string) {
+  async function connect(id: string, name: string, password?: string, save?: boolean) {
+    if (connectionPhases.has(id)) return
     selectedSessionId = id
-    connectingId = id
+    connectionPhases.set(id, 'resolving')
     error = ''
     try {
-      await api.sshConnect(id)
+      await api.sshConnect(id, password, save, (phase) => { connectionPhases.set(id, phase) })
       onConnect?.(id, name)
     } catch (e) {
       const msg = String(e)
@@ -77,7 +79,7 @@
         error = msg
       }
     } finally {
-      connectingId = ''
+      connectionPhases.delete(id)
     }
   }
 
@@ -85,20 +87,21 @@
     if (!passwordDialogSession) return
     const { id, name } = passwordDialogSession
     passwordDialogSession = null
-    connectingId = id
-    error = ''
-    try {
-      await api.sshConnect(id, password, save)
-      onConnect?.(id, name)
-    } catch (e) {
-      error = String(e)
-    } finally {
-      connectingId = ''
-    }
+    await connect(id, name, password, save)
   }
 
   function handlePasswordCancel() {
     passwordDialogSession = null
+  }
+
+  async function forgetCredentials(id: string) {
+    contextMenu = null
+    error = ''
+    try {
+      await api.credentialDelete(id)
+    } catch (reason) {
+      error = String(reason)
+    }
   }
 
   async function deleteSession(id: string) {
@@ -435,8 +438,8 @@
                   <button class="session-info" onclick={() => { selectedSessionId = item.id; connect(item.id, item.name || item.host) }}>
                     <span class="session-name">{item.name || item.host}</span>
                     <span class="session-host">{item.username}@{item.host}:{item.port}</span>
-                    {#if connectingId === item.id}
-                      <span class="connecting">{t('sidebar.connecting')}</span>
+                    {#if connectionPhases.has(item.id)}
+                      <span class="connecting" role="status">{t(`connectionPhase.${connectionPhases.get(item.id)}`)}</span>
                     {/if}
                   </button>
                   <button class="delete-btn" onclick={(e: Event) => { e.stopPropagation(); deleteSession(item.id) }} aria-label="Delete session">
@@ -470,6 +473,7 @@
   {@const allFolders = getAllFolders(sessions)}
   {@const sessionId = contextMenu.sessionId}
   <div class="context-menu" style:left="{contextMenu.x}px" style:top="{contextMenu.y}px">
+    <button class="context-menu-item" onclick={() => forgetCredentials(sessionId)}>Forget saved credentials</button>
     <div class="context-menu-title">{t('sidebar.moveToFolder')}</div>
     <button class="context-menu-item" onclick={() => moveSessionToFolder(sessionId, null)}>
       {t('sidebar.rootLevel')}
@@ -857,7 +861,7 @@
   }
 
   .session-host {
-    color: var(--text-tertiary);
+    color: var(--text-secondary);
     font-size: 11px;
   }
 

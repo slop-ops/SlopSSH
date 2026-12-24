@@ -1,16 +1,96 @@
 use base64::Engine;
+use slopssh_core::ssh::connection::{ConnectionPhase, ConnectionProgress, SshError};
 use tauri::{Emitter, State};
 
 use crate::AppState;
 
 #[tauri::command]
 pub async fn ssh_connect(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
+    attempt_id: uuid::Uuid,
     session_id: String,
     password: Option<String>,
     save_password: Option<bool>,
 ) -> Result<serde_json::Value, String> {
+    let progress = {
+        let window = window.clone();
+        let event = format!("ssh-connection-phase-{attempt_id}");
+        ConnectionProgress(std::sync::Arc::new(move |phase| {
+            let _ = window.emit_to(window.label(), &event, phase);
+        }))
+    };
+    (progress.0)(ConnectionPhase::Resolving);
+    let result = establish_session(
+        window,
+        &state,
+        attempt_id,
+        session_id,
+        password,
+        save_password,
+        progress.clone(),
+    )
+    .await;
+    let phase = match &result {
+        Ok(_) => ConnectionPhase::Connected,
+        Err(error) => error.phase,
+    };
+    (progress.0)(phase);
+    result.map_err(|error| error.message)
+}
+
+struct AttemptError {
+    phase: ConnectionPhase,
+    message: String,
+}
+
+impl AttemptError {
+    fn cancelled() -> Self {
+        Self {
+            phase: ConnectionPhase::Cancelled,
+            message: "SSH connection cancelled".into(),
+        }
+    }
+}
+
+impl From<String> for AttemptError {
+    fn from(message: String) -> Self {
+        Self {
+            phase: ConnectionPhase::Failed,
+            message,
+        }
+    }
+}
+
+impl From<SshError> for AttemptError {
+    fn from(error: SshError) -> Self {
+        let phase = if matches!(error, SshError::HostKeyRejected(_)) {
+            ConnectionPhase::Cancelled
+        } else {
+            ConnectionPhase::Failed
+        };
+        Self {
+            phase,
+            message: error.to_string(),
+        }
+    }
+}
+
+async fn establish_session(
+    window: tauri::WebviewWindow,
+    state: &AppState,
+    attempt_id: uuid::Uuid,
+    session_id: String,
+    password: Option<String>,
+    save_password: Option<bool>,
+    progress: ConnectionProgress,
+) -> Result<serde_json::Value, AttemptError> {
     tracing::info!(session_id = %session_id, "ssh_connect");
+
+    let (mut attempt, prompt) =
+        state
+            .host_key_prompts
+            .start(window, session_id.clone(), attempt_id)?;
 
     let session_info = {
         let session_store = state.session_store.lock().await;
@@ -75,29 +155,48 @@ pub async fn ssh_connect(
         slopssh_core::session::AuthType::None => slopssh_core::ssh::auth::AuthMethod::None,
     };
 
-    let enable_compression = {
+    let proxy = resolve_proxy(state, &session_info).await?;
+    let jump_credentials = resolve_jump_credentials(state, &session_info).await;
+    let options = {
         let settings = state.settings.lock().await;
-        settings.enable_compression
+        slopssh_core::ssh::connection::ConnectionOptions {
+            keep_alive_interval_secs: Some(settings.keep_alive_interval_secs),
+            enable_compression: settings.enable_compression,
+            connection_timeout_secs: settings.connection_timeout_secs,
+            host_key_prompt: Some(prompt),
+            progress: Some(progress),
+            proxy,
+            ..Default::default()
+        }
     };
-
-    let jump_credentials = resolve_jump_credentials(&state, &session_info).await;
-
-    let mut ssh_manager = state.ssh_manager.lock().await;
-    let result = ssh_manager
-        .connect(session_info, auth, enable_compression, &jump_credentials)
-        .await
-        .map_err(|e| e.to_string())?;
+    let establish = slopssh_core::ssh::session_manager::SessionManager::establish(
+        session_info,
+        auth,
+        options,
+        &jump_credentials,
+    );
+    let (result, session) = tokio::select! {
+        biased;
+        _ = attempt.cancelled() => return Err(AttemptError::cancelled()),
+        result = establish => result?,
+    };
+    let mut manager = state.ssh_manager.lock().await;
+    if attempt.is_cancelled() {
+        return Err(AttemptError::cancelled());
+    }
+    manager.install(session_id.clone(), session).await;
+    drop(manager);
 
     if save_password.unwrap_or(false)
         && let Some(ref pw) = password
     {
         let store = state.credential_store.lock().await;
-        if let Err(e) = store.save_credential(&session_id, "password", pw) {
-            tracing::warn!(session_id = %session_id, error = %e, "Failed to save password to credential store");
+        if store.save_credential(&session_id, "password", pw).is_err() {
+            tracing::warn!(session_id = %session_id, "Failed to save password to credential store");
         }
     }
 
-    serde_json::to_value(&result).map_err(|e| e.to_string())
+    serde_json::to_value(&result).map_err(|error| error.to_string().into())
 }
 
 #[tauri::command]
@@ -110,18 +209,18 @@ pub async fn ssh_is_connected(
 }
 
 #[tauri::command]
-pub async fn accept_host_key(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
-    tracing::info!(session_id = %session_id, "accept_host_key");
-    let mut ssh_manager = state.ssh_manager.lock().await;
-    ssh_manager
-        .accept_host_key(&session_id)
-        .await
-        .map_err(|e| e.to_string())
+pub fn decide_host_key(
+    state: State<'_, AppState>,
+    id: uuid::Uuid,
+    decision: slopssh_core::ssh::connection::HostKeyDecision,
+) -> Result<(), String> {
+    state.host_key_prompts.decide(id, decision)
 }
 
 #[tauri::command]
 pub async fn ssh_disconnect(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     tracing::info!(session_id = %session_id, "ssh_disconnect");
+    state.host_key_prompts.cancel_session(&session_id);
     {
         let mut sftp_sessions = state.sftp_sessions.lock().await;
         if let Some(sftp_arc) = sftp_sessions.remove(&session_id) {
@@ -264,6 +363,40 @@ fn find_session<'a>(
         }
     }
     None
+}
+
+async fn resolve_proxy(
+    state: &AppState,
+    session: &slopssh_core::session::info::SessionInfo,
+) -> Result<Option<slopssh_core::ssh::proxy::ProxyConfig>, String> {
+    use slopssh_core::{session::ProxyType, ssh::proxy};
+
+    let proxy_type = match session.proxy_type {
+        ProxyType::None => return Ok(None),
+        ProxyType::Http => proxy::ProxyType::Http,
+        ProxyType::Socks5 => proxy::ProxyType::Socks5,
+    };
+    let password = if session.proxy_user.is_some() {
+        let store = state.credential_store.lock().await;
+        store
+            .get_credential(
+                session.proxy_password_key.as_deref().unwrap_or(&session.id),
+                "proxy_password",
+            )
+            .map_err(|_| "Could not read the proxy credential".to_owned())?
+    } else {
+        None
+    };
+    if session.proxy_user.is_some() && password.is_none() {
+        return Err("The configured proxy requires a saved proxy password".into());
+    }
+    Ok(Some(proxy::ProxyConfig {
+        proxy_type,
+        host: session.proxy_host.clone().ok_or("Proxy host is missing")?,
+        port: session.proxy_port.ok_or("Proxy port is missing")?,
+        username: session.proxy_user.clone(),
+        password,
+    }))
 }
 
 async fn resolve_jump_credentials(

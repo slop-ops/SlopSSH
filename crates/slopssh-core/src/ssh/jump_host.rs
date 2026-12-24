@@ -3,11 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, load_secret_key, ssh_key};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, load_secret_key};
 use russh::*;
 
 use super::auth::AuthMethod;
-use super::connection::{ClientHandler, SshError};
+use super::connection::{
+    ClientHandler, ConnectionOptions, ConnectionPhase, HostKeyCheckResult, SshError,
+    checked_handshake, report,
+};
 use crate::session::AuthType;
 use crate::session::info::SessionInfo;
 
@@ -28,41 +31,10 @@ pub struct JumpHost {
     pub private_key_path: Option<std::path::PathBuf>,
 }
 
-/// russh client handler for intermediate jump host connections.
-struct JumpClientHandler {
-    host: String,
-    port: u16,
-}
-
-impl client::Handler for JumpClientHandler {
-    type Error = russh::Error;
-
-    async fn check_server_key(
-        &mut self,
-        server_public_key: &ssh_key::PublicKey,
-    ) -> Result<bool, Self::Error> {
-        let status = super::host_keys::verify_host_key(&self.host, self.port, server_public_key);
-        match status {
-            super::host_keys::HostKeyStatus::Trusted => Ok(true),
-            super::host_keys::HostKeyStatus::Changed => {
-                tracing::warn!(
-                    host = %self.host,
-                    port = self.port,
-                    "Jump host key changed — possible MITM attack"
-                );
-                Ok(false)
-            }
-            super::host_keys::HostKeyStatus::Unknown => {
-                tracing::info!(
-                    host = %self.host,
-                    port = self.port,
-                    "Unknown jump host key — auto-accepting"
-                );
-                let _ = super::host_keys::add_host_key(&self.host, self.port, server_public_key);
-                Ok(true)
-            }
-        }
-    }
+pub(crate) struct JumpConnection {
+    pub target: client::Handle<ClientHandler>,
+    pub hops: Vec<client::Handle<ClientHandler>>,
+    pub key_check: Arc<tokio::sync::Mutex<HostKeyCheckResult>>,
 }
 
 /// Establishes SSH connections through one or more jump hosts.
@@ -70,36 +42,35 @@ pub struct JumpHostTunnel;
 
 impl JumpHostTunnel {
     /// Connects to the target host by tunnelling through the given jump hosts in order.
-    pub async fn connect_via_jumps(
+    pub(crate) async fn connect_via_jumps(
         target: &SessionInfo,
         target_auth: &AuthMethod,
         jump_hosts: &[JumpHost],
         jump_credentials: &HashMap<String, String>,
-    ) -> Result<client::Handle<ClientHandler>, SshError> {
+        options: &ConnectionOptions,
+    ) -> Result<JumpConnection, SshError> {
         if jump_hosts.is_empty() {
             return Err(SshError::Other("No jump hosts provided".to_string()));
         }
 
-        let mut prev_handle: Option<client::Handle<JumpClientHandler>> = None;
+        let mut hops = Vec::with_capacity(jump_hosts.len());
 
         for (i, jump) in jump_hosts.iter().enumerate() {
-            let (next_host, next_port) = if i + 1 < jump_hosts.len() {
-                (jump_hosts[i + 1].host.clone(), jump_hosts[i + 1].port)
+            let mut handler = ClientHandler::new(jump.host.clone(), jump.port);
+            handler.host_key_prompt = options.host_key_prompt.clone();
+            handler.known_hosts = options.known_hosts.clone();
+            handler.progress = options.progress.clone();
+            handler.hop = Some(i + 1);
+            let handle = if let Some(previous) = hops.last() {
+                Self::connect_through_jump(previous, jump, jump_credentials, handler).await?
             } else {
-                (target.host.clone(), target.port)
+                Self::connect_direct(jump, jump_credentials, handler).await?
             };
 
-            let handle = if let Some(ref ph) = prev_handle {
-                Self::connect_through_jump(ph, jump, &next_host, next_port, jump_credentials)
-                    .await?
-            } else {
-                Self::connect_direct(jump, jump_credentials).await?
-            };
-
-            prev_handle = Some(handle);
+            hops.push(handle);
         }
 
-        let final_handle = prev_handle.ok_or_else(|| {
+        let final_handle = hops.last().ok_or_else(|| {
             SshError::ConnectionFailed("Failed to establish jump chain".to_string())
         })?;
 
@@ -121,37 +92,46 @@ impl JumpHostTunnel {
         let config = client::Config {
             ..Default::default()
         };
-        let handler = ClientHandler::new(target.host.clone(), target.port);
+        let mut handler = ClientHandler::new(target.host.clone(), target.port);
+        handler.host_key_prompt = options.host_key_prompt.clone();
+        handler.known_hosts = options.known_hosts.clone();
+        handler.progress = options.progress.clone();
+        let check = handler.host_key_check.clone();
+        let progress = handler.progress.clone();
+        let mut session = checked_handshake(
+            &check,
+            client::connect_stream(Arc::new(config), stream, handler),
+        )
+        .await?;
 
-        let mut session: client::Handle<ClientHandler> =
-            client::connect_stream(Arc::new(config), stream, handler)
-                .await
-                .map_err(|e| {
-                    SshError::ConnectionFailed(format!("Target connection failed: {}", e))
-                })?;
-
+        report(progress.as_ref(), ConnectionPhase::Authenticating);
         Self::authenticate_target(&mut session, target, target_auth).await?;
 
-        Ok(session)
+        Ok(JumpConnection {
+            target: session,
+            hops,
+            key_check: check,
+        })
     }
 
     /// Connects directly to the first jump host in the chain.
     async fn connect_direct(
         jump: &JumpHost,
         jump_credentials: &HashMap<String, String>,
-    ) -> Result<client::Handle<JumpClientHandler>, SshError> {
+        handler: ClientHandler,
+    ) -> Result<client::Handle<ClientHandler>, SshError> {
         let config = client::Config {
             ..Default::default()
         };
-        let handler = JumpClientHandler {
-            host: jump.host.clone(),
-            port: jump.port,
-        };
+        let check = handler.host_key_check.clone();
+        let progress = handler.progress.clone();
+        let mut session = checked_handshake(
+            &check,
+            client::connect(Arc::new(config), (&*jump.host, jump.port), handler),
+        )
+        .await?;
 
-        let mut session = client::connect(Arc::new(config), (&*jump.host, jump.port), handler)
-            .await
-            .map_err(|e| SshError::ConnectionFailed(format!("Jump host connect failed: {}", e)))?;
-
+        report(progress.as_ref(), ConnectionPhase::Authenticating);
         Self::authenticate_jump(&mut session, jump, jump_credentials).await?;
 
         Ok(session)
@@ -159,19 +139,18 @@ impl JumpHostTunnel {
 
     /// Connects to a jump host by opening a forwarding channel through the previous hop.
     async fn connect_through_jump(
-        prev_handle: &client::Handle<JumpClientHandler>,
+        prev_handle: &client::Handle<ClientHandler>,
         jump: &JumpHost,
-        next_host: &str,
-        next_port: u16,
         jump_credentials: &HashMap<String, String>,
-    ) -> Result<client::Handle<JumpClientHandler>, SshError> {
+        handler: ClientHandler,
+    ) -> Result<client::Handle<ClientHandler>, SshError> {
         let channel = prev_handle
-            .channel_open_direct_tcpip(next_host, next_port as u32, "127.0.0.1", 0)
+            .channel_open_direct_tcpip(&*jump.host, jump.port as u32, "127.0.0.1", 0)
             .await
             .map_err(|e| {
                 SshError::ConnectionFailed(format!(
                     "Forwarding channel to {}:{} failed: {}",
-                    next_host, next_port, e
+                    jump.host, jump.port, e
                 ))
             })?;
 
@@ -180,21 +159,15 @@ impl JumpHostTunnel {
         let config = client::Config {
             ..Default::default()
         };
-        let handler = JumpClientHandler {
-            host: jump.host.clone(),
-            port: jump.port,
-        };
+        let check = handler.host_key_check.clone();
+        let progress = handler.progress.clone();
+        let mut session = checked_handshake(
+            &check,
+            client::connect_stream(Arc::new(config), stream, handler),
+        )
+        .await?;
 
-        let mut session: client::Handle<JumpClientHandler> =
-            client::connect_stream(Arc::new(config), stream, handler)
-                .await
-                .map_err(|e| {
-                    SshError::ConnectionFailed(format!(
-                        "Connect to {}:{} through jump failed: {}",
-                        next_host, next_port, e
-                    ))
-                })?;
-
+        report(progress.as_ref(), ConnectionPhase::Authenticating);
         Self::authenticate_jump(&mut session, jump, jump_credentials).await?;
 
         Ok(session)
@@ -212,7 +185,7 @@ impl JumpHostTunnel {
 
     /// Authenticates to an intermediate jump host.
     async fn authenticate_jump(
-        session: &mut client::Handle<JumpClientHandler>,
+        session: &mut client::Handle<ClientHandler>,
         jump: &JumpHost,
         jump_credentials: &HashMap<String, String>,
     ) -> Result<(), SshError> {

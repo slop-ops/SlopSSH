@@ -1,4 +1,6 @@
 <script lang="ts">
+  import CredentialSettings from './CredentialSettings.svelte'
+  import LocalShellSettings from './LocalShellSettings.svelte'
   import { onDestroy } from 'svelte'
   import * as api from '$lib/api/invoke'
   import {
@@ -20,6 +22,7 @@
   let palette = $state<CustomPalette>({ ...getCustomPalette() })
   let loading = $state(false)
   let saving = $state(false)
+  let shellError = $state('')
   let error = $state('')
   let success = $state('')
   let activeTab = $state('general')
@@ -51,6 +54,18 @@
       loadEditors()
       loadPlugins()
       loadFonts()
+    }
+  })
+
+  let dialogElement: HTMLDivElement | undefined = $state()
+
+  $effect(() => {
+    const element = dialogElement
+    if (!element) return
+    const opener = document.activeElement
+    element.focus()
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus()
     }
   })
 
@@ -154,6 +169,8 @@
     loading = true
     try {
       settings = await api.getSettings()
+      shellError = ''
+      settings.local_shell ??= { choice: 'system', executable: '', args: [], directory: '', environment: {} }
       await loadFonts()
     } catch (e) {
       error = String(e)
@@ -164,11 +181,16 @@
 
   async function save() {
     if (!settings) return
+    if (shellError) {
+      error = shellError
+      activeTab = 'terminal'
+      return
+    }
     saving = true
     error = ''
     success = ''
     try {
-      await api.saveSettings(settings)
+      await api.saveSettings($state.snapshot(settings))
       if (settings.theme) {
         setTheme(settings.theme)
         persistTheme(settings.theme)
@@ -198,7 +220,7 @@
 </script>
 
 {#if open && settings}
-  <div class="backdrop" onclick={(e) => { if (e.target === e.currentTarget) open = false }} onkeydown={(e) => { if (e.key === 'Escape') open = false }} role="dialog" aria-modal="true" aria-label={t('settings.title')} tabindex={-1}>
+  <div class="backdrop" bind:this={dialogElement} onclick={(e) => { if (e.target === e.currentTarget) open = false }} onkeydown={(e) => { if (e.key === 'Escape') open = false }} role="dialog" aria-modal="true" aria-label={t('settings.title')} tabindex={-1}>
     <div class="dialog" role="document">
       <div class="dialog-header">
         <h3>{t('settings.title')}</h3>
@@ -325,6 +347,7 @@
           {/if}
 
           {#if activeTab === 'terminal'}
+            <LocalShellSettings bind:profile={settings.local_shell} bind:error={shellError} />
             <div class="field">
               <label for="font-family-select">{t('settings.fontFamily')}</label>
               <div class="font-select-row">
@@ -422,6 +445,7 @@
           {/if}
 
           {#if activeTab === 'connection'}
+            <CredentialSettings />
             <div class="field">
               <label>{t('settings.timeout')}</label>
               <input type="number" bind:value={settings.connection_timeout_secs} min="5" max="300" />

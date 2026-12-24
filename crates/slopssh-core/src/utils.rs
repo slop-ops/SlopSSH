@@ -43,22 +43,9 @@ fn normalize_path(path: &str) -> String {
 /// Wraps the value in single quotes when it contains any shell-active
 /// characters.
 pub fn shell_escape(s: &str) -> String {
-    if s.contains(' ')
-        || s.contains('"')
-        || s.contains('\'')
-        || s.contains('$')
-        || s.contains('`')
-        || s.contains('\\')
-        || s.contains('(')
-        || s.contains(')')
-        || s.contains('&')
-        || s.contains('|')
-        || s.contains(';')
-        || s.contains('<')
-        || s.contains('>')
-        || s.contains('*')
-        || s.contains('?')
-        || s.contains('~')
+    if !s
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"/._-:".contains(&byte))
     {
         format!("'{}'", s.replace('\'', "'\\''"))
     } else {

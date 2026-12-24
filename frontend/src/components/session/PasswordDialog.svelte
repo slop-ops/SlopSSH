@@ -12,7 +12,7 @@
   } = $props()
 
   let password = $state('')
-  let savePassword = $state(true)
+  let savePassword = $state(false)
 
   function handleSubmit(e?: Event) {
     e?.preventDefault()
@@ -50,6 +50,9 @@
         <input type="checkbox" bind:checked={savePassword} />
         <span>{t('session.savePassword')}</span>
       </label>
+      {#if savePassword}
+        <small>Uses the system credential store when available. Otherwise the password stays in memory until SlopSSH exits.</small>
+      {/if}
     </form>
 
     <div class="dialog-footer">

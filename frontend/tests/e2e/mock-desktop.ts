@@ -1,0 +1,67 @@
+import { emit } from '@tauri-apps/api/event'
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+
+mockWindows('main')
+let settings: Record<string, unknown> = { language: 'en', theme: 'dark', font_size: 14 }
+let resolveTrust: ((decision: string) => void) | undefined
+mockIPC(async (command, args) => {
+  switch (command) {
+    case 'list_sessions':
+      return {
+        id: 'root', name: 'Root', folders: [],
+        items: [{ id: 'test-host', name: 'Test host', host: 'fixture.invalid', port: 22 }],
+      }
+    case 'ssh_connect': {
+      const decision = new Promise<string>((resolve) => { resolveTrust = resolve })
+      const { attemptId } = args as { attemptId: string }
+      await emit(`ssh-connection-phase-${attemptId}`, 'verifying')
+      await emit(`ssh-connection-phase-${attemptId}`, 'awaiting_decision')
+      await emit(`ssh-host-key-${attemptId}`, {
+        id: 'fixture-challenge',
+        question: { host: 'fixture.invalid', port: 22, hop: null, fingerprint: 'SHA256:test-fingerprint', algorithm: 'ssh-ed25519' },
+      })
+      const response = await decision
+      if (response === 'reject') {
+        await emit(`ssh-connection-phase-${attemptId}`, 'cancelled')
+        throw 'SSH key approval was cancelled for fixture.invalid:22'
+      }
+      throw new Error(`Unexpected fixture decision: ${response}`)
+    }
+    case 'decide_host_key': {
+      const { id, decision } = args as { id: string; decision: string }
+      if (id !== 'fixture-challenge' || !resolveTrust) throw new Error('Unexpected SSH challenge ID')
+      resolveTrust(decision)
+      resolveTrust = undefined
+      return
+    }
+    case 'get_settings':
+      return structuredClone(settings)
+    case 'save_settings':
+      settings = structuredClone((args as { settings: Record<string, unknown> }).settings)
+      return
+    case 'local_shell_choices':
+      return ['system', 'custom']
+    case 'credential_status':
+      return { mode: 'session_only', legacy_file: false }
+    case 'list_system_fonts':
+      return { fonts: [], default_font: 'monospace' }
+    case 'plugin_discover':
+    case 'plugin_list':
+    case 'detect_editors':
+      return []
+    case 'local_terminal_open':
+      if (!(args as { useSystemShell?: boolean }).useSystemShell) throw 'The configured shell is unavailable'
+      return
+    case 'local_terminal_close':
+    case 'local_terminal_resize':
+    case 'save_tab_state':
+      return
+    case 'load_tab_state':
+      return null
+    case 'get_version':
+    case 'get_app_version':
+      return '0.5.2'
+    default:
+      throw new Error(`Unhandled desktop command: ${command}`)
+  }
+}, { shouldMockEvents: true })

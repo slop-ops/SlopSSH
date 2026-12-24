@@ -32,13 +32,7 @@
     error = ''
     results = []
     try {
-      let cmd: string
-      if (contentFilter.trim()) {
-        cmd = `find ${searchDir} -name '${pattern}' -type f -exec grep -l '${contentFilter}' {} \\; 2>/dev/null | head -${maxResults}`
-      } else {
-        cmd = `find ${searchDir} -name '${pattern}' 2>/dev/null | head -${maxResults}`
-      }
-      const result = await api.remoteExec(sessionId, cmd, 60)
+      const result = await api.searchRemoteFiles(sessionId, searchDir, pattern, contentFilter, maxResults)
       results = result.stdout.split('\n').filter((l: string) => l.trim())
       if (results.length === 0 && result.exitCode !== 0) {
         error = t('tools.noResults')

@@ -1,0 +1,85 @@
+{
+  "binary_bytes": 224660728,
+  "window_ms": 1847,
+  "process_tree": [
+    {
+      "pid": 349849,
+      "name": "tabby",
+      "rss_kib": 214252,
+      "children": [
+        {
+          "pid": 349852,
+          "name": "tabby",
+          "rss_kib": 60476,
+          "children": [
+            {
+              "pid": 349900,
+              "name": "tabby",
+              "rss_kib": 153676,
+              "children": []
+            }
+          ]
+        },
+        {
+          "pid": 349853,
+          "name": "tabby",
+          "rss_kib": 60716,
+          "children": [
+            {
+              "pid": 349855,
+              "name": "tabby",
+              "rss_kib": 12036,
+              "children": []
+            }
+          ]
+        },
+        {
+          "pid": 349904,
+          "name": "tabby",
+          "rss_kib": 80084,
+          "children": []
+        },
+        {
+          "pid": 349925,
+          "name": "tabby",
+          "rss_kib": 397840,
+          "children": []
+        },
+        {
+          "pid": 350067,
+          "name": "bash",
+          "rss_kib": 6432,
+          "children": []
+        },
+        {
+          "pid": 350088,
+          "name": "bash",
+          "rss_kib": 6428,
+          "children": []
+        }
+      ]
+    }
+  ],
+  "local_command_ms": [
+    139.95,
+    100.39,
+    92.09,
+    91.46,
+    75.47,
+    86.37,
+    95.12,
+    94.98,
+    90.16,
+    92.54,
+    70.5,
+    70.15,
+    68.28,
+    70.0,
+    72.45,
+    67.14,
+    81.48,
+    85.18,
+    78.62,
+    87.61
+  ]
+}

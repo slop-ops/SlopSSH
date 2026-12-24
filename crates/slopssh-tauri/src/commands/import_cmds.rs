@@ -63,27 +63,36 @@ pub async fn credential_save(
 }
 
 #[tauri::command]
-pub async fn credential_get(
+pub async fn credential_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let store = state.credential_store.lock().await;
+    Ok(serde_json::json!({
+        "mode": store.storage_mode(),
+        "legacy_file": store.has_legacy_file().map_err(|e| e.to_string())?,
+    }))
+}
+
+#[tauri::command]
+pub async fn credential_migrate_legacy(
     state: State<'_, AppState>,
-    session_id: String,
-    field: String,
-) -> Result<Option<String>, String> {
-    tracing::debug!(session_id = %session_id, field = %field, "credential_get");
-    let credential_store = state.credential_store.lock().await;
-    credential_store
-        .get_credential(&session_id, &field)
-        .map_err(|e| e.to_string())
+    remove_source: bool,
+) -> Result<usize, String> {
+    state
+        .credential_store
+        .lock()
+        .await
+        .migrate_legacy(remove_source)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn credential_delete(
     state: State<'_, AppState>,
     session_id: String,
-    field: String,
 ) -> Result<(), String> {
-    tracing::debug!(session_id = %session_id, field = %field, "credential_delete");
-    let credential_store = state.credential_store.lock().await;
-    credential_store
-        .delete_credential(&session_id, &field)
-        .map_err(|e| e.to_string())
+    state
+        .credential_store
+        .lock()
+        .await
+        .delete_all_for_session(&session_id)
+        .map_err(|error| error.to_string())
 }

@@ -70,20 +70,12 @@
     return btoa(binary)
   }
 
-  async function saveFile(useSudo = false) {
+  async function saveFile() {
     saving = true
     error = ''
     try {
       const base64 = encodeUtf8Base64(content)
-      if (useSudo) {
-        // Write to temp file then sudo cp
-        const tmpFile = `/tmp/slopssh_edit_${Date.now()}`
-        await api.sftpWriteFile(sessionId, tmpFile, base64)
-        await api.remoteExec(sessionId, `sudo cp "${tmpFile}" "${filePath}" && sudo rm "${tmpFile}"`)
-      } else {
-        await api.sftpWriteFile(sessionId, filePath, base64)
-      }
-      originalContent = content
+      await api.sftpWriteFile(sessionId, filePath, base64)
       modified = false
     } catch (e) {
       error = String(e)

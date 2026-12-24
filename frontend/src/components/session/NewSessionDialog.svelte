@@ -61,9 +61,6 @@
       if (authType === 'password' && password) {
         await api.credentialSave(sessionId, 'password', password)
       }
-      if (authType === 'public_key' && keyPath) {
-        await api.credentialSave(sessionId, 'private_key_path', keyPath)
-      }
       onclose()
     } catch (e) {
       error = String(e)

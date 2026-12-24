@@ -1,0 +1,59 @@
+name: Build Arch Linux package
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+
+    steps:
+      - name: Install packaging tools
+        run: pacman -Syu --noconfirm --needed git python desktop-file-utils
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare source and install build dependencies
+        shell: bash
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          build_dir=$(mktemp -d)
+          useradd --create-home builder
+          git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="SlopSSH-$version/" \
+            -o "$build_dir/slopssh-$version.tar.gz" HEAD
+          python scripts/prepare-arch-package.py "$build_dir/slopssh-$version.tar.gz" "$build_dir"
+          chown -R builder:builder "$build_dir"
+          runuser -u builder -- bash -c 'cd "$1" && makepkg --printsrcinfo' bash "$build_dir" > "$build_dir/.SRCINFO"
+          mapfile -t dependencies < <(awk '$1 == "depends" || $1 == "makedepends" {print $3}' "$build_dir/.SRCINFO")
+          test "${#dependencies[@]}" -gt 0
+          pacman -S --noconfirm --needed "${dependencies[@]}"
+          echo "ARCH_BUILD_DIR=$build_dir" >> "$GITHUB_ENV"
+          echo "ARCH_PACKAGE=slopssh-$version-1-x86_64.pkg.tar.zst" >> "$GITHUB_ENV"
+
+      - name: Build and verify the Arch package
+        shell: bash
+        run: |
+          runuser -u builder -- bash -c 'cd "$1" && makepkg --noconfirm' bash "$ARCH_BUILD_DIR"
+          package="$ARCH_BUILD_DIR/$ARCH_PACKAGE"
+          test -s "$package"
+          pacman -U --noconfirm "$package"
+          desktop-file-validate /usr/share/applications/slopssh.desktop
+          test -x /usr/bin/slopssh
+          ldd /usr/bin/slopssh > "$ARCH_BUILD_DIR/linkage.txt"
+          cat "$ARCH_BUILD_DIR/linkage.txt"
+          if grep -F 'not found' "$ARCH_BUILD_DIR/linkage.txt"; then
+            exit 1
+          fi
+          install -Dm644 "$package" "arch-packages/$ARCH_PACKAGE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-artifacts
+          path: arch-packages/*.pkg.tar.zst
+          if-no-files-found: error

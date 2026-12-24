@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SlopSSH
+Comment=SSH and SFTP client
+Exec=slopssh
+Icon=slopssh
+Terminal=false
+Categories=Network;RemoteAccess;

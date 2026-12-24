@@ -1,0 +1,80 @@
+{
+  "binary_bytes": 58240648,
+  "window_ms": 948,
+  "process_tree": [
+    {
+      "pid": 354111,
+      "name": "bwrap",
+      "rss_kib": 2192,
+      "children": [
+        {
+          "pid": 354112,
+          "name": "slopssh-tauri",
+          "rss_kib": 202888,
+          "children": [
+            {
+              "pid": 354204,
+              "name": "WebKitNetworkPr",
+              "rss_kib": 53688,
+              "children": []
+            },
+            {
+              "pid": 354266,
+              "name": "WebKitWebProces",
+              "rss_kib": 222032,
+              "children": []
+            },
+            {
+              "pid": 354294,
+              "name": "bwrap",
+              "rss_kib": 2200,
+              "children": [
+                {
+                  "pid": 354295,
+                  "name": "bwrap",
+                  "rss_kib": 1304,
+                  "children": [
+                    {
+                      "pid": 354296,
+                      "name": "glycin-image-rs",
+                      "rss_kib": 7804,
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "pid": 354383,
+              "name": "sh",
+              "rss_kib": 4956,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "local_command_ms": [
+    114.71,
+    132.47,
+    237.31,
+    123.8,
+    77.38,
+    94.96,
+    94.58,
+    97.91,
+    89.58,
+    108.89,
+    109.18,
+    88.74,
+    132.29,
+    137.06,
+    113.76,
+    103.69,
+    124.28,
+    99.78,
+    103.76,
+    80.35
+  ]
+}

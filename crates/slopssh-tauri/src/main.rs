@@ -27,7 +27,7 @@ use commands::{
     ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected, ssh_open_shell,
     ssh_resize_shell, ssh_write_shell, transfer_cancel, transfer_clear_completed,
     transfer_download, transfer_list, transfer_upload, update_session, update_snippet,
-    update_tray_tooltip,
+    update_tray_tooltip, workspace_load, workspace_save,
 };
 use state::AppState;
 
@@ -177,6 +177,8 @@ pub fn run() {
             save_tab_state,
             load_tab_state,
             clear_tab_state,
+            workspace_load,
+            workspace_save,
         ])
         .setup(move |app| {
             let app_menu = menu::create_menu(app.handle())?;

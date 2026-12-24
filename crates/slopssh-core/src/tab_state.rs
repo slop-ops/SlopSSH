@@ -1,8 +1,14 @@
 //! Persistent tab layout state saved between application sessions.
+//!
+//! [`workspace`] is the current versioned format. The flat [`TabState`] is the
+//! 0.5.2 format: it is read once to migrate, and still written by the legacy
+//! commands until the frontend stops using them.
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::paths;
+
+pub mod workspace;
 
 /// Describes a single open tab restored on startup.
 #[derive(Debug, Clone, Serialize, Deserialize)]

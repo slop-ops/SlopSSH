@@ -6,6 +6,8 @@ use tauri::{Emitter, Manager};
 
 mod commands;
 mod host_key_prompts;
+#[cfg(feature = "ipc-bench")]
+mod ipc_bench;
 mod menu;
 mod quit;
 mod state;
@@ -120,6 +122,8 @@ pub fn run() {
         .manage(slopssh_core::tools::requests::ToolRequests::default())
         .manage(quit::QuitGate::default())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(feature = "ipc-bench")]
+            ipc_bench::ipc_bench,
             get_settings,
             save_settings,
             list_sessions,

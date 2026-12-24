@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "SlopSSH Tauri application"
 
+[features]
+# A transport comparison for scripts/native; never enabled in a release.
+ipc-bench = []
+
 [dependencies]
 slopssh-core = { path = "../slopssh-core" }
 serde = { workspace = true }

@@ -34,7 +34,7 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 | S3 | Done | Met on Linux except Ctrl+C over SSH (384 ms, target 250). `vim`, `tmux` and PowerShell not tried |
 | S4 | Done | Met with simulated keys. IME and a second physical layout not tried at a real shell |
 | S5 | Done | Met on Linux |
-| S6 | Done except the user study | Open: no participants. No screen reader, 4K or 200% scaling check |
+| S6 | Done except the user study | Open: no participants. No screen reader check |
 | S7 | Done | Met on Linux, up to 3 GiB files |
 | S8 | Done | Met on Linux |
 | S9 | Done except suspend and network changes | Met on Linux for the routes in [supported features](docs/supported-features.md) |
@@ -46,7 +46,7 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 
 - `cargo test --workspace`: 451 tests, 468 with the plugin preview. Clippy without warnings in both.
 - Against real OpenSSH servers on loopback: 16 tests (`scripts/run-*-fixture.py`).
-- Web interface: 244 unit tests, 55 Playwright tests with a simulated backend, type check without errors or warnings.
+- Web interface: 244 unit tests, 63 Playwright tests with a simulated backend, type check without errors or warnings.
 - The release build on a private display: 17 functional scenarios, the budgets below and one hour under load. See the [results](docs/baselines/linux-candidate/README.md).
 - `cargo deny` and `npm audit`: no known advisory, and none ignored.
 - The Windows terminal code passes Clippy for the Windows target. It has not run on Windows since it was changed.
@@ -150,7 +150,7 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 - [x] S6.2 Prototype one searchable, collapsible session rail, one workspace tab strip, a compact Terminal / Files / Tools switch and a status area showing target, connection state and transfer count. Keep secondary actions in the palette or overflow. Give empty state direct Local shell, Connect and Import actions.
 - [x] S6.3 Extract workspace state, menu dispatch and persistence from AppShell. Define shared spacing, typography, focus, contrast and semantic color tokens. Replace duplicated buttons and mixed icon styles. Use text plus icons for error, offline and connecting states.
 - [ ] S6.4 Fix label associations and keyboard access. Restore focus after dialogs. Test light and dark themes, long translated text, 1024×768 through 4K, 100–200% scaling, keyboard-only use and screen reader announcements. Preserve user-selected terminal colors.
-  - **Open:** Labels, focus return, both themes, long text at 1024×768 and 640×400 are tested. A screen reader, 4K and 100–200% scaling are not.
+  - **Open:** Labels, focus return, both themes, long text at 1024×768, and layouts from 640×400 to 4K at 100–200% scaling are tested, the last in a browser only. No screen reader has been tried.
 
 **Exit** — At least four of five participants complete each task unaided with no wrong-host input. Save comparable screenshots, eliminate accessibility warnings on the changed paths and check the smallest supported window for unreachable controls.
 

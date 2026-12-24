@@ -173,9 +173,9 @@ slopssh-tauri --features tauri/custom-protocol`, with and without `plugins`:
 
 | Binary | Off | On | Added |
 |---|---|---|---|
-| As built | 61.4 MB | 75.2 MB | 13.8 MB |
-| Stripped | 44.9 MB | 55.1 MB | 10.1 MB (23%) |
-| Stripped, xz -9 | 11.5 MB | 13.8 MB | 2.3 MB |
+| As built | 36.4 MB | 50.3 MB | 13.9 MB |
+| Stripped | 25.7 MB | 35.9 MB | 10.2 MB (40%) |
+| Stripped, xz -9 | 6.5 MB | 8.8 MB | 2.3 MB |
 
 Installer sizes were not measured. Startup time was not measured; with the feature
 on, startup adds one idle thread and a directory scan, and the Wasm engine is

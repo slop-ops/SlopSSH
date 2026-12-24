@@ -222,6 +222,9 @@ async fn timed_transfers(
             "sha256_matches": matches,
         }));
     }
+    // The `sftp` reference run reuses the source and needs the room.
+    std::fs::remove_file(remote)?;
+    std::fs::remove_file(back)?;
     Ok(Value::Array(results))
 }
 
@@ -263,6 +266,8 @@ async fn ssh(scratch: &Path, keystrokes: usize, output_bytes: usize) -> Result<V
     };
     let (completed, mut loaded) = tokio::try_join!(load, typing)?;
     loaded["transfers_of_32_mib"] = json!(completed);
+    std::fs::remove_file(source)?;
+    std::fs::remove_file(remote)?;
 
     eprintln!("SSH output integrity");
     let stream = scratch.join("output-stream");
@@ -274,6 +279,7 @@ async fn ssh(scratch: &Path, keystrokes: usize, output_bytes: usize) -> Result<V
     let pending = wait_for(&mut terminal.output, READY).await?;
     let got = receive(&mut terminal.output, pending, output_bytes).await?;
     let output = integrity(&expected, output_bytes, got, start.elapsed().as_secs_f64());
+    std::fs::remove_file(stream)?;
 
     eprintln!("SFTP throughput");
     let sftp = timed_transfers(

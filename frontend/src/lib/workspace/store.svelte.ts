@@ -2,7 +2,7 @@ import { workspaceLoad, workspaceSave, type WorkspaceNotice, type WorkspaceState
 import * as tree from './tree'
 import type { Direction, IdFactory, Leaf, LeafSpec, Side, Size, Tab } from './tree'
 
-export type LeafState = 'offline' | 'connecting' | 'live' | 'exited' | 'lost'
+export type LeafState = 'offline' | 'connecting' | 'live' | 'exited' | 'lost' | 'failed'
 
 export interface TerminalExit {
   reason: 'exited' | 'signal' | 'transport_lost' | 'closed'
@@ -309,12 +309,26 @@ export function createWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     return runtime[leafId]
   }
 
+  /** The pane's shell is running, including one restarted by the terminal itself. */
   function markLive(leafId: string) {
-    if (runtime[leafId]?.state === 'connecting') patchRuntime(leafId, { state: 'live' })
+    const state = runtime[leafId]?.state
+    if (state === 'connecting' || state === 'exited' || state === 'failed') {
+      patchRuntime(leafId, { state: 'live', exit: null })
+    }
+  }
+
+  /** A channel could not be opened; the terminal shows why and offers a retry. */
+  function markFailed(leafId: string) {
+    if (runtime[leafId]?.state === 'connecting') patchRuntime(leafId, { state: 'failed' })
   }
 
   function markExited(leafId: string, exit: TerminalExit) {
-    patchRuntime(leafId, { state: exit.reason === 'transport_lost' ? 'lost' : 'exited', exit })
+    // After an explicit disconnect the channel's exit is no news.
+    const offline = runtime[leafId]?.state === 'offline'
+    patchRuntime(leafId, {
+      state: offline ? 'offline' : exit.reason === 'transport_lost' ? 'lost' : 'exited',
+      exit,
+    })
   }
 
   /** A failed connection attempt: the pane goes back to waiting. */
@@ -329,6 +343,31 @@ export function createWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         patchRuntime(leafId, { state: 'lost' })
       }
     }
+  }
+
+  /** The user closed this connection. Shells that had already ended stay as they are. */
+  function disconnected(sessionId: string) {
+    for (const [leafId, current] of Object.entries(runtime)) {
+      if (current.sessionId !== sessionId) continue
+      const ended = current.exit?.reason === 'exited' || current.exit?.reason === 'signal'
+      if (!ended) patchRuntime(leafId, { state: 'offline' })
+    }
+  }
+
+  /** Copies a tab: local panes get new shells, remote ones start offline. */
+  function duplicateTab(tabId: string | null = activeTabId): string | null {
+    const index = tabs.findIndex((tab) => tab.id === tabId)
+    if (index < 0 || tabs.length >= tree.MAX_TABS) return null
+    const copy = tree.cloneTab(tabs[index], ids)
+    addRuntime(tree.leaves(copy.root))
+    addTab(copy, index + 1)
+    return copy.id
+  }
+
+  /** The pane next to the focused one, or `null`. */
+  function neighbor(direction: Direction): string | null {
+    const tab = activeTab()
+    return tab ? tree.neighborLeaf(tab.root, tab.focusedLeafId, direction, viewport) : null
   }
 
   return {
@@ -380,9 +419,13 @@ export function createWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     setViewport: (size: Size) => { viewport = size },
     start,
     markLive,
+    markFailed,
     markExited,
     markOffline,
     connectionLost,
+    disconnected,
+    duplicateTab,
+    neighbor,
   }
 }
 

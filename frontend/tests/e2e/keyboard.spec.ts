@@ -85,6 +85,19 @@ test('gives the next key to the pane a shortcut moved to, without waiting for a 
   expect(await typed(page, channels[1])).toBe('b')
 })
 
+test('focuses the terminal of a clicked tab when motion is reduced', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await newTab(page, 1)
+  await newTab(page, 2)
+  const channels = await opened(page)
+
+  await tab(page, 'Local 1').click()
+
+  await expect(page.locator('.pane:not(.hidden) .xterm-helper-textarea')).toBeFocused()
+  await page.keyboard.type('a')
+  await expect.poll(() => typed(page, channels[0])).toBe('a')
+})
+
 test('sends shell editing keys to the shell without closing anything', async ({ page }) => {
   await newTab(page, 1)
   const keys = ['Control+W', 'Control+C', 'Control+D', 'Control+R', 'Control+L', 'Control+S', 'Escape', 'Tab']

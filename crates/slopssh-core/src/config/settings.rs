@@ -20,6 +20,8 @@ pub struct Settings {
     pub terminal_scrollback: u32,
     /// Whether selected text is automatically copied to the clipboard.
     pub terminal_copy_on_select: bool,
+    /// Whether pasting text with line breaks asks for confirmation first.
+    pub terminal_paste_warning: bool,
     pub local_shell: crate::local_terminal::profile::ShellProfile,
     /// Whether to show hidden files in the file browser.
     pub show_hidden_files: bool,
@@ -54,6 +56,7 @@ impl Default for Settings {
             font_size: 14,
             terminal_scrollback: 10000,
             terminal_copy_on_select: true,
+            terminal_paste_warning: true,
             local_shell: Default::default(),
             show_hidden_files: false,
             default_edit_command: "nano".to_string(),
@@ -190,6 +193,20 @@ theme = "light"
         assert_eq!(parsed.theme, "light");
         assert_eq!(parsed.font_family, "JetBrains Mono");
         assert_eq!(parsed.font_size, 14);
+        // Profiles written before the setting existed keep the warning on.
+        assert!(parsed.terminal_paste_warning);
+    }
+
+    #[test]
+    fn test_paste_warning_and_shortcuts_round_trip() {
+        let settings = Settings {
+            terminal_paste_warning: false,
+            keyboard_shortcuts: r#"{"version":2,"bindings":{"tab.close":[]}}"#.to_string(),
+            ..Default::default()
+        };
+        let parsed: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert!(!parsed.terminal_paste_warning);
+        assert_eq!(parsed.keyboard_shortcuts, settings.keyboard_shortcuts);
     }
 
     #[test]

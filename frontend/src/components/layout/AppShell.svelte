@@ -12,7 +12,16 @@
   import Toast from '../common/Toast.svelte'
   import { getTheme, toggleTheme, persistTheme } from '$lib/stores/theme.svelte'
   import { t } from '$lib/utils/i18n'
-  import { registerHandler, setEnabled as setShortcutsEnabled } from '$lib/utils/shortcuts'
+  import { onDestroy } from 'svelte'
+  import { dispatch } from '$lib/commands/registry'
+  import { registerAppCommands, type AppHost } from '$lib/commands/app'
+  import { registerTerminalCommands } from '$lib/commands/terminal'
+  import { installKeyboard } from '$lib/commands/keyboard'
+  import { handleMenuEvent } from '$lib/commands/menu'
+  import { domFieldActions } from '$lib/commands/menu-fields'
+  import { createClosedTabs, cycleTab, focusedTabId, type PaneState } from '$lib/commands/tabs'
+  import { commandUi } from '$lib/commands/ui.svelte'
+  import { loadInputSettings } from '$lib/commands/boot'
   import { listen } from '@tauri-apps/api/event'
   import * as api from '$lib/api/invoke'
   import { clearSessionCache } from '$lib/utils/toolCache'
@@ -65,6 +74,12 @@ class Workspace implements SessionWorkspace {
       this.username = info?.username
       this.port = info?.port
     }
+  }
+
+  /** Where input to this workspace goes, shown before a multiline paste. */
+  function workspaceLabel(w: SessionWorkspace): string {
+    const where = w.username && w.host ? `${w.username}@${w.host}` : w.host
+    return [w.name, where].filter((part, i, all) => part && all.indexOf(part) === i).join(' — ') || t('toolbar.terminal')
   }
 
   function createWorkspace(sessionId: string, info?: Partial<SessionInfo>): SessionWorkspace {
@@ -447,11 +462,21 @@ class Workspace implements SessionWorkspace {
     })
   }
 
+  const closedTabs = createClosedTabs()
+  const workspaceExists = (id: string) => id === '__local__' || workspaces.has(id)
+
   function closeTerminalTab(sessionId: string, tabId: string) {
+    const closing = (sessionId === '__local__' ? localTabs : workspaces.get(sessionId)?.tabs)
+      ?.find((tab) => tab.id === tabId)
+    if (closing) closedTabs.push({ sessionId, title: closing.title })
+
     if (sessionId === '__local__') {
       localTabs = localTabs.filter((t) => t.id !== tabId)
       if (localActiveTabId === tabId) {
         localActiveTabId = localTabs.length > 0 ? localTabs[localTabs.length - 1].id : ''
+      }
+      if (localTabs.length === 0 && activeSessionId === '__local__') {
+        activeSessionId = workspaces.keys().next().value ?? ''
       }
       return
     }
@@ -484,12 +509,6 @@ class Workspace implements SessionWorkspace {
     })
   }
 
-  function closeTab(tabId: string) {
-    if (activeSessionId) {
-      closeTerminalTab(activeSessionId, tabId)
-    }
-  }
-
   function findSessionInTree(folder: SessionFolder, id: string): SessionInfo | null {
     for (const item of folder.items) {
       if (item.id === id) return item
@@ -501,68 +520,118 @@ class Workspace implements SessionWorkspace {
     return null
   }
 
-  function handleShortcutAction(action: string) {
-    switch (action) {
-      case 'new-tab':
-        if (activeSessionId && activeSessionId !== '__local__') {
-          openNewTerminal()
-        } else {
-          openLocalTerminal()
-        }
-        break
-      case 'close-tab':
-        if (ws && ws.activeTabId) {
-          closeTab(ws.activeTabId)
-        } else if (activeTabId) {
-          closeTab(activeTabId)
-        }
-        break
-      case 'next-tab': {
-        const currentTabs = ws ? ws.tabs : localTabs
-        const idx = currentTabs.findIndex((t) => t.id === activeTabId)
-        if (idx >= 0 && idx < currentTabs.length - 1) {
-          if (ws) setActiveTabId(currentTabs[idx + 1].id)
-        }
-        break
+  // The local workspace has no split, so it only needs the selection fields.
+  const localPane: PaneState = {
+    get tabs() { return localTabs },
+    get activeTabId() { return localActiveTabId },
+    set activeTabId(id) { localActiveTabId = id },
+    splitMode: 'none',
+    splitActivePane: 'primary',
+    splitActiveTabId: '',
+  }
+
+  function activePane(): PaneState | null {
+    return activeSessionId === '__local__' ? localPane : ws
+  }
+
+  function reopenTab() {
+    const closed = closedTabs.pop(workspaceExists)
+    if (!closed) return
+    if (closed.sessionId === '__local__') {
+      openLocalTerminal()
+      return
+    }
+    activeSessionId = closed.sessionId
+    openNewTerminal()
+  }
+
+  function selectWorkspace(id: string) {
+    activeSessionId = id
+    if (id !== '__local__') selectedSessionId = id
+  }
+
+  async function openAbout() {
+    try {
+      appVersion = await api.getAppVersion()
+    } catch {
+      appVersion = 'unknown'
+    }
+    showAbout = true
+  }
+
+  async function checkForUpdates() {
+    updateStatus = t('about.checking')
+    try {
+      const result = await api.checkForUpdates()
+      if (result?.has_update) {
+        updateStatus = t('about.updateAvailable', { version: result.version ?? '' })
+      } else {
+        updateStatus = t('about.upToDate')
       }
-      case 'prev-tab': {
-        const currentTabs = ws ? ws.tabs : localTabs
-        const idx = currentTabs.findIndex((t) => t.id === activeTabId)
-        if (idx > 0) {
-          if (ws) setActiveTabId(currentTabs[idx - 1].id)
-        }
-        break
-      }
-      case 'toggle-sidebar':
-        toggleSidebar()
-        break
-      case 'open-settings':
-        showSettings = !showSettings
-        break
-      case 'new-session':
-        showNewSession = true
-        break
-      case 'toggle-files':
-        if (activeSessionId && ws) setActiveView(ws.activeView === 'files' ? 'terminal' : 'files')
-        break
-      case 'toggle-tools':
-        if (activeSessionId && ws) setActiveView(ws.activeView === 'tools' ? 'terminal' : 'tools')
-        break
-      case 'escape':
-        if (showNewSession) showNewSession = false
-        else if (showSettings) showSettings = false
-        break
-      case 'refresh':
-        break
-      case 'toggle-fullscreen':
-        if (document.fullscreenElement) {
-          document.exitFullscreen()
-        } else {
-          document.documentElement.requestFullscreen()
-        }
-        break
+    } catch {
+      updateStatus = t('about.updateFailed')
     }
   }
+
+  const host: AppHost = {
+    hasRemoteWorkspace: () => !!ws,
+    newLocalTab: openLocalTerminal,
+    newSshTab: openNewTerminal,
+    tabCount: () => activePane()?.tabs.length ?? 0,
+    cycleTab: (step) => {
+      const pane = activePane()
+      if (!pane) return
+      cycleTab(pane, step)
+      workspaces = new Map(workspaces)
+    },
+    closeActiveTab: () => {
+      const pane = activePane()
+      if (pane) closeTerminalTab(activeSessionId, focusedTabId(pane))
+    },
+    canReopenTab: () => closedTabs.has(workspaceExists),
+    reopenTab,
+    workspaceCount: () => sessionTabItems.length,
+    selectWorkspace: (index) => selectWorkspace(sessionTabItems[index].id),
+    splitMode: () => ws?.splitMode ?? 'none',
+    split: (mode) => {
+      if (mode === 'none') setSplitMode('none')
+      else {
+        setActiveView('terminal')
+        activateSplitMode(mode)
+      }
+    },
+    focusedPane: () => ws?.splitActivePane ?? 'primary',
+    focusPane: setSplitActivePane,
+    resizeSplit: (delta) =>
+      setSplitRatio(delta === 'equal' ? 50 : Math.max(20, Math.min(80, (ws?.splitRatio ?? 50) + delta))),
+    view: () => ws?.activeView ?? 'terminal',
+    showView: setActiveView,
+    toggleSidebar,
+    toggleSnippets: () => (terminalSnippetsOpen = !terminalSnippetsOpen),
+    toggleTheme: handleToggleTheme,
+    openPalette: () => (commandUi.paletteOpen = true),
+    toggleSettings: () => (showSettings = !showSettings),
+    newSession: () => {
+      targetFolderIdForNewSession = null
+      showNewSession = true
+    },
+    importSessions: () => {
+      // The import dialog lives in the sidebar.
+      showSidebar = true
+      showImport = true
+    },
+    toggleFullscreen: () => {
+      if (document.fullscreenElement) document.exitFullscreen()
+      else document.documentElement.requestFullscreen()
+    },
+    quit: () => window.close(),
+    showAbout: openAbout,
+    checkUpdates: checkForUpdates,
+  }
+
+  const unregisterCommands = [registerAppCommands(host), registerTerminalCommands()]
+  onDestroy(() => unregisterCommands.forEach((unregister) => unregister()))
+  loadInputSettings()
 
   $effect(() => {
     void activeSessionId
@@ -570,169 +639,15 @@ class Workspace implements SessionWorkspace {
     persistTabState()
   })
 
-  $effect(() => {
-    const unregister = registerHandler(handleShortcutAction)
-    return unregister
-  })
+  $effect(() =>
+    installKeyboard({
+      activeContext: () => ws?.activeView ?? 'terminal',
+      onChord: (prefix) => (commandUi.chord = prefix),
+    }),
+  )
 
   $effect(() => {
-    setShortcutsEnabled(!showNewSession && !showSettings)
-  })
-
-  $effect(() => {
-    const unlisten = listen<string>('menu-event', async (event) => {
-      switch (event.payload) {
-        case 'new_session':
-          showNewSession = true
-          break
-        case 'import_sessions':
-          showImport = true
-          break
-        case 'close_tab':
-          if (activeTabId) closeTab(activeTabId)
-          break
-        case 'quit':
-          window.close()
-          break
-        case 'copy': {
-          const sel = window.getSelection()?.toString() ?? ''
-          if (sel) {
-            try {
-              await navigator.clipboard.writeText(sel)
-            } catch {
-              document.execCommand('copy')
-            }
-          }
-          break
-        }
-        case 'paste': {
-          try {
-            const text = await navigator.clipboard.readText()
-            if (text) {
-              const el = document.activeElement
-              if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-                const start = el.selectionStart ?? 0
-                const end = el.selectionEnd ?? 0
-                el.setRangeText(text, start, end, 'end')
-                el.dispatchEvent(new Event('input', { bubbles: true }))
-              }
-            }
-          } catch {
-            document.execCommand('paste')
-          }
-          break
-        }
-        case 'select_all':
-          document.execCommand('selectAll')
-          break
-        case 'settings':
-          showSettings = !showSettings
-          break
-        case 'connect':
-          if (selectedSessionId && sidebarSessions) {
-            const session = findSessionInTree(sidebarSessions, selectedSessionId)
-            if (session) {
-              handleConnect(session.id, session.name || session.host)
-            }
-          } else {
-            showNewSession = true
-          }
-          break
-        case 'disconnect':
-          if (activeSessionId) {
-            try {
-              await api.sshDisconnect(activeSessionId)
-              clearSessionCache(activeSessionId)
-              workspaces.delete(activeSessionId)
-              workspaces = new Map(workspaces)
-              const remaining = [...workspaces.keys()]
-              activeSessionId = remaining.length > 0 ? remaining[remaining.length - 1] : ''
-            } catch (e) {
-              console.error('Disconnect failed:', e)
-            }
-          }
-          break
-        case 'duplicate':
-          if (selectedSessionId && sidebarSessions) {
-            const session = findSessionInTree(sidebarSessions, selectedSessionId)
-            if (session) {
-              try {
-                const { id, last_connected, ...rest } = session
-                await api.createSession({ ...rest, name: rest.name + ' (copy)' })
-                sidebarSessions = await api.listSessions()
-              } catch (e) {
-                console.error('Duplicate failed:', e)
-              }
-            }
-          }
-          break
-        case 'delete_session':
-          if (selectedSessionId) {
-            try {
-              await api.deleteSession(selectedSessionId)
-              sidebarSessions = await api.listSessions()
-            } catch (e) {
-              console.error('Delete failed:', e)
-            }
-          }
-          break
-        case 'toggle_sidebar':
-          toggleSidebar()
-          break
-        case 'local_terminal':
-          openLocalTerminal()
-          break
-        case 'zoom_in':
-          document.documentElement.style.fontSize = `${parseFloat(getComputedStyle(document.documentElement).fontSize) + 1}px`
-          break
-        case 'zoom_out':
-          document.documentElement.style.fontSize = `${Math.max(8, parseFloat(getComputedStyle(document.documentElement).fontSize) - 1)}px`
-          break
-        case 'zoom_reset':
-          document.documentElement.style.fontSize = ''
-          break
-        case 'fullscreen':
-          if (document.fullscreenElement) {
-            document.exitFullscreen()
-          } else {
-            document.documentElement.requestFullscreen()
-          }
-          break
-        case 'file_browser':
-          if (activeSessionId && ws) setActiveView('files')
-          break
-        case 'process_viewer':
-        case 'log_viewer':
-        case 'disk_analyzer':
-        case 'search':
-        case 'port_forwarding':
-        case 'port_viewer':
-        case 'key_manager':
-          if (activeSessionId && ws) setActiveView('tools')
-          break
-        case 'about':
-          try {
-            appVersion = await api.getAppVersion()
-          } catch {
-            appVersion = 'unknown'
-          }
-          showAbout = true
-          break
-        case 'check_updates':
-          updateStatus = t('about.checking')
-          try {
-            const result = await api.checkForUpdates()
-            if (result?.has_update) {
-              updateStatus = t('about.updateAvailable', { version: result.version ?? '' })
-            } else {
-              updateStatus = t('about.upToDate')
-            }
-          } catch {
-            updateStatus = t('about.updateFailed')
-          }
-          break
-      }
-    })
+    const unlisten = listen<string>('menu-event', (event) => handleMenuEvent(event.payload, domFieldActions))
     return () => {
       unlisten.then((fn) => fn())
     }
@@ -761,15 +676,10 @@ class Workspace implements SessionWorkspace {
     <SessionTabBar
       sessions={sessionTabItems}
       {activeSessionId}
-      onSelectSession={(id) => {
-        activeSessionId = id
-        if (id !== '__local__') {
-          selectedSessionId = id
-        }
-      }}
+      onSelectSession={selectWorkspace}
       onCloseSession={handleCloseSessionTab}
-      onNewSession={() => { targetFolderIdForNewSession = null; showNewSession = true }}
-      onOpenLocalTerminal={openLocalTerminal}
+      onNewSession={() => dispatch('app.newSession', 'toolbar')}
+      onOpenLocalTerminal={() => dispatch('tab.newLocal', 'toolbar')}
     />
     <div class="toolbar" role="toolbar" aria-label={t('toolbar.mainToolbar')}>
       <button
@@ -780,21 +690,21 @@ class Workspace implements SessionWorkspace {
       >
         <Icon name={sidebarCollapsed ? 'chevron-right' : 'chevron-left'} size={13} />
       </button>
-      <button class="toolbar-btn" onclick={() => { targetFolderIdForNewSession = null; showNewSession = true }} aria-label={t('toolbar.newSession')}>{t('toolbar.newSession')}</button>
+      <button class="toolbar-btn" onclick={() => dispatch('app.newSession', 'toolbar')} aria-label={t('toolbar.newSession')}>{t('toolbar.newSession')}</button>
       {#if activeSessionId && activeSessionId !== '__local__'}
         <div class="toolbar-separator" role="separator"></div>
-        <button class="toolbar-btn" class:active={activeView === 'terminal'} onclick={() => setActiveView('terminal')} aria-pressed={activeView === 'terminal'}>{t('toolbar.terminal')}</button>
-        <button class="toolbar-btn" class:active={activeView === 'files'} onclick={() => setActiveView('files')} aria-pressed={activeView === 'files'}>{t('toolbar.files')}</button>
-        <button class="toolbar-btn" class:active={activeView === 'tools'} onclick={() => setActiveView('tools')} aria-pressed={activeView === 'tools'}>{t('toolbar.tools')}</button>
+        <button class="toolbar-btn" class:active={activeView === 'terminal'} onclick={() => dispatch('view.terminal', 'toolbar')} aria-pressed={activeView === 'terminal'}>{t('toolbar.terminal')}</button>
+        <button class="toolbar-btn" class:active={activeView === 'files'} onclick={() => dispatch('view.files', 'toolbar')} aria-pressed={activeView === 'files'}>{t('toolbar.files')}</button>
+        <button class="toolbar-btn" class:active={activeView === 'tools'} onclick={() => dispatch('view.tools', 'toolbar')} aria-pressed={activeView === 'tools'}>{t('toolbar.tools')}</button>
       {/if}
       <div class="toolbar-spacer"></div>
       {#if updateStatus}
         <span class="update-status">{updateStatus}</span>
       {/if}
-      <button class="toolbar-btn theme-toggle" onclick={handleToggleTheme} title={t('toolbar.toggleTheme')} aria-label={theme === 'dark' ? t('toolbar.switchToLight') : t('toolbar.switchToDark')}>
+      <button class="toolbar-btn theme-toggle" onclick={() => dispatch('app.toggleTheme', 'toolbar')} title={t('toolbar.toggleTheme')} aria-label={theme === 'dark' ? t('toolbar.switchToLight') : t('toolbar.switchToDark')}>
         {theme === 'dark' ? '\u2600' : '\u263E'}
       </button>
-      <button class="toolbar-btn" onclick={() => (showSettings = true)} aria-label={t('toolbar.openSettings')}>{t('toolbar.settings')}</button>
+      <button class="toolbar-btn" onclick={() => dispatch('app.settings', 'toolbar')} aria-label={t('toolbar.openSettings')}>{t('toolbar.settings')}</button>
     </div>
 
     {#if workspaces.size === 0 && localTabs.length === 0}
@@ -835,33 +745,33 @@ class Workspace implements SessionWorkspace {
           {/if}
 
           <div class="main-views">
-            <div class="view" class:hidden={workspace.activeView !== 'terminal'} role="tabpanel" aria-label={t('toolbar.terminal')}>
+            <div class="view terminal-view" class:hidden={workspace.activeView !== 'terminal'} role="tabpanel" aria-label={t('toolbar.terminal')}>
               {#if workspace.tabs.length === 0}
                 <div class="empty-terminal-state">
                   <div class="empty-terminal-icon">&gt;_</div>
                   <h3>{t('sessionTab.noTerminals')}</h3>
-                  <button class="primary-btn" onclick={openNewTerminal}>
+                  <button class="primary-btn" onclick={() => dispatch('tab.newSsh', 'toolbar')}>
                     + {t('sessionTab.openTerminal')}
                   </button>
                 </div>
               {:else}
                 <div class="terminal-controls">
-                  <button class="new-terminal-btn" onclick={openNewTerminal} title={t('terminal.newTerminal')} aria-label="New terminal tab">+</button>
+                  <button class="new-terminal-btn" onclick={() => dispatch('tab.newSsh', 'toolbar')} title={t('terminal.newTerminal')} aria-label="New terminal tab">+</button>
                   <div class="split-group">
-                    <button class="split-btn" class:active={workspace.splitMode === 'none'} onclick={() => setSplitMode('none')} title={t('terminal.noSplit')} aria-label="No split">
+                    <button class="split-btn" class:active={workspace.splitMode === 'none'} onclick={() => dispatch('pane.close', 'toolbar')} title={t('terminal.noSplit')} aria-label="No split">
                       <Icon name="split-none" size={13} />
                     </button>
-                    <button class="split-btn" class:active={workspace.splitMode === 'vertical'} onclick={() => activateSplitMode('vertical')} title={t('terminal.splitVertical')} aria-label="Split vertical">
+                    <button class="split-btn" class:active={workspace.splitMode === 'vertical'} onclick={() => dispatch('pane.splitRight', 'toolbar')} title={t('terminal.splitVertical')} aria-label="Split vertical">
                       <Icon name="split-v" size={13} />
                     </button>
-                    <button class="split-btn" class:active={workspace.splitMode === 'horizontal'} onclick={() => activateSplitMode('horizontal')} title={t('terminal.splitHorizontal')} aria-label="Split horizontal">
+                    <button class="split-btn" class:active={workspace.splitMode === 'horizontal'} onclick={() => dispatch('pane.splitDown', 'toolbar')} title={t('terminal.splitHorizontal')} aria-label="Split horizontal">
                       <Icon name="split-h" size={13} />
                     </button>
                   </div>
                   <button
                     class="split-btn snippets-btn"
                     class:active={terminalSnippetsOpen}
-                    onclick={() => (terminalSnippetsOpen = !terminalSnippetsOpen)}
+                    onclick={() => dispatch('view.snippets', 'toolbar')}
                     title={t('terminal.snippets')}
                     aria-label={t('terminal.snippets')}
                   >
@@ -870,6 +780,7 @@ class Workspace implements SessionWorkspace {
                   </button>
                 </div>
                 <TerminalHolder
+                  targetLabel={workspaceLabel(workspace)}
                   bind:tabs={workspace.tabs}
                   bind:activeTabId={workspace.activeTabId}
                   splitMode={workspace.splitMode}
@@ -908,14 +819,14 @@ class Workspace implements SessionWorkspace {
       {#if localTabs.length > 0}
         <div class="session-workspace" class:hidden={activeSessionId !== '__local__'}>
           <div class="main-views">
-            <div class="view" role="tabpanel" aria-label={t('toolbar.terminal')}>
+            <div class="view terminal-view" role="tabpanel" aria-label={t('toolbar.terminal')}>
               <div class="terminal-controls">
-                <button class="new-terminal-btn" onclick={openLocalTerminal} title={t('terminal.newTerminal')} aria-label="New terminal tab">+</button>
+                <button class="new-terminal-btn" onclick={() => dispatch('tab.newLocal', 'toolbar')} title={t('terminal.newTerminal')} aria-label="New terminal tab">+</button>
                 <div class="toolbar-spacer"></div>
                 <button
                   class="split-btn snippets-btn"
                   class:active={terminalSnippetsOpen}
-                  onclick={() => (terminalSnippetsOpen = !terminalSnippetsOpen)}
+                  onclick={() => dispatch('view.snippets', 'toolbar')}
                   title={t('terminal.snippets')}
                   aria-label={t('terminal.snippets')}
                 >
@@ -924,6 +835,7 @@ class Workspace implements SessionWorkspace {
                 </button>
               </div>
               <TerminalHolder
+                targetLabel={t('keys.terminal.localShell')}
                 bind:tabs={localTabs}
                 bind:activeTabId={localActiveTabId}
                 isSessionActive={activeSessionId === '__local__'}
@@ -1072,6 +984,12 @@ class Workspace implements SessionWorkspace {
   .view {
     position: absolute;
     inset: 0;
+  }
+
+  /* The holder takes what the controls leave; a percentage height would overflow. */
+  .terminal-view {
+    display: flex;
+    flex-direction: column;
   }
 
   .view.hidden {

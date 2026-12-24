@@ -5,10 +5,9 @@ use tauri::State;
 use slopssh_core::tools::capabilities::{self, Capabilities};
 use slopssh_core::tools::files::{self, DirectoryScan, SearchResults};
 use slopssh_core::tools::logs::{self, LogMatches, LogPage, PageMode};
-use slopssh_core::tools::remote_exec::RemoteExecutor;
 use slopssh_core::tools::requests::ToolRequests;
 use slopssh_core::tools::snapshot::{self, Snapshot, SnapshotKind};
-use slopssh_core::tools::{ToolError, ToolHandle, path_arg, quote};
+use slopssh_core::tools::{ToolError, ToolHandle};
 
 use crate::AppState;
 
@@ -155,87 +154,4 @@ pub async fn signal_remote_process(
 ) -> Result<(), ToolFailure> {
     let handle = handle(&state, &session_id).await?;
     Ok(snapshot::signal_process(&handle, pid, signal, start_time.as_deref()).await?)
-}
-
-/// Quotes a validated path for use as an archive tool argument.
-fn archive_path_arg(path: &str) -> Result<String, String> {
-    path_arg(path)
-        .map(|path| quote(&path))
-        .map_err(|error| error.to_string())
-}
-
-async fn run_archive(handle: &Handle, command: &str, action: &str) -> Result<(), String> {
-    let result = RemoteExecutor::execute(handle, command, 120)
-        .await
-        .map_err(|e| e.to_string())?;
-    if result.exit_code != 0 {
-        return Err(format!(
-            "Archive {action} failed (exit {}): {}",
-            result.exit_code,
-            result.stderr_string()
-        ));
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn archive_create(
-    state: State<'_, AppState>,
-    session_id: String,
-    archive_path: String,
-    sources: Vec<String>,
-    format: String,
-) -> Result<(), String> {
-    tracing::debug!(session_id = %session_id, format = %format, "archive_create");
-    let handle = handle(&state, &session_id)
-        .await
-        .map_err(|failure| failure.message)?;
-
-    let archive = archive_path_arg(&archive_path)?;
-    let sources = sources
-        .iter()
-        .map(|source| archive_path_arg(source))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(" ");
-
-    let command = match format.as_str() {
-        "tar.gz" => format!("tar -czf {archive} {sources}"),
-        "tar.bz2" => format!("tar -cjf {archive} {sources}"),
-        "tar" => format!("tar -cf {archive} {sources}"),
-        "zip" => format!("zip -r {archive} {sources}"),
-        _ => return Err(format!("Unsupported archive format: {format}")),
-    };
-
-    run_archive(&handle, &command, "creation").await
-}
-
-#[tauri::command]
-pub async fn archive_extract(
-    state: State<'_, AppState>,
-    session_id: String,
-    archive_path: String,
-    target_dir: String,
-) -> Result<(), String> {
-    tracing::debug!(session_id = %session_id, "archive_extract");
-    let handle = handle(&state, &session_id)
-        .await
-        .map_err(|failure| failure.message)?;
-
-    let archive = archive_path_arg(&archive_path)?;
-    let target = archive_path_arg(&target_dir)?;
-    run_archive(&handle, &format!("mkdir -p -- {target}"), "extraction").await?;
-
-    let command = if archive_path.ends_with(".tar.gz") || archive_path.ends_with(".tgz") {
-        format!("tar -xzf {archive} -C {target}")
-    } else if archive_path.ends_with(".tar.bz2") {
-        format!("tar -xjf {archive} -C {target}")
-    } else if archive_path.ends_with(".tar") {
-        format!("tar -xf {archive} -C {target}")
-    } else if archive_path.ends_with(".zip") {
-        format!("unzip -o {archive} -d {target}")
-    } else {
-        format!("tar -xf {archive} -C {target} 2>/dev/null || unzip -o {archive} -d {target}")
-    };
-
-    run_archive(&handle, &command, "extraction").await
 }

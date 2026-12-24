@@ -109,11 +109,11 @@ describe('types', () => {
         id: 't1',
         bytes_transferred: 512,
         total_bytes: 1024,
-        status: 'InProgress',
+        status: 'Running',
         error: null,
         speed_bps: 1234.5,
       }
-      expect(progress.status).toBe('InProgress')
+      expect(progress.status).toBe('Running')
       expect(progress.speed_bps).toBe(1234.5)
     })
 

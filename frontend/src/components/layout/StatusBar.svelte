@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { t } from '$lib/utils/i18n'
   import type { SessionInfo } from '$lib/types'
+  import TransferStatus from '../files/TransferStatus.svelte'
 
   let {
     activeSession,
@@ -64,6 +65,7 @@
 
   <!-- Right: System Specs & Time -->
   <div class="status-section right-section">
+    <TransferStatus />
     <span class="item charset-item">UTF-8</span>
     <span class="item time-item mono">{currentTime}</span>
   </div>

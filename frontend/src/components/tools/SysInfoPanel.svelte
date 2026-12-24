@@ -1,55 +1,47 @@
 <script lang="ts">
-  import * as api from '$lib/api/invoke'
+  import { onDestroy, untrack } from 'svelte'
+  import { toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
-  import { getCached, setCache } from '$lib/utils/toolCache'
+  import { createRequestScope } from '$lib/tools/requests'
+  import { createResource } from '$lib/tools/resource.svelte'
+  import PanelStatus from './shared/PanelStatus.svelte'
 
-  let { sessionId }: { sessionId: string } = $props()
+  let { sessionId, isVisible = true }: { sessionId: string; isVisible?: boolean } = $props()
 
-  let sysInfo = $state('')
-  let loading = $state(false)
-  let error = $state('')
+  const scope = untrack(() => createRequestScope(sessionId, toolCancel))
+  onDestroy(scope.dispose)
 
-  $effect(() => {
-    if (sessionId) {
-      const cached = getCached<string>(`${sessionId}:sysinfo`)
-      if (cached) {
-        sysInfo = cached
-      } else {
-        loadInfo()
-      }
-    }
+  const snapshot = createResource({
+    scope,
+    cacheKey: untrack(() => `${sessionId}:sysinfo`),
+    active: () => isVisible,
+    fetch: (requestId) => toolSnapshot(sessionId, requestId, 'sysinfo'),
   })
 
-  async function loadInfo() {
-    if (!sessionId) return
-    loading = true
-    error = ''
-    try {
-      const result = await api.remoteExec(
-        sessionId,
-        `echo "=== OS ===" && cat /etc/os-release 2>/dev/null || uname -a && echo "=== KERNEL ===" && uname -r && echo "=== UPTIME ===" && uptime && echo "=== CPU ===" && lscpu 2>/dev/null | head -20 && echo "=== MEMORY ===" && free -h 2>/dev/null && echo "=== DISK ===" && df -h 2>/dev/null && echo "=== NETWORK ===" && hostname -I 2>/dev/null`,
-        15,
-      )
-      sysInfo = result.stdout
-      setCache(`${sessionId}:sysinfo`, sysInfo)
-    } catch (e) {
-      error = String(e)
-    } finally {
-      loading = false
-    }
-  }
+  let sysInfo = $derived(snapshot.data?.stdout ?? '')
 </script>
 
 <div class="sysinfo-panel" role="region" aria-label="System information">
   <div class="toolbar">
-    <button class="action-btn" onclick={loadInfo} disabled={loading}>
-      {loading ? t('common.loading') : t('tools.refresh')}
+    <button class="action-btn" onclick={snapshot.load} disabled={snapshot.loading}>
+      {snapshot.loading ? t('common.loading') : t('tools.refresh')}
     </button>
   </div>
 
-  {#if error}
-    <div class="error">{error}</div>
+  {#if snapshot.error}
+    <div class="error" role="alert">{snapshot.error}</div>
   {/if}
+
+  <PanelStatus
+    sampledAt={snapshot.sampledAt}
+    failed={!!snapshot.error}
+    {isVisible}
+    staleAfterMs={5 * 60_000}
+    notes={[
+      snapshot.data?.truncated && t('remoteTools.outputTruncated'),
+      snapshot.data?.timedOut && t('remoteTools.partial'),
+    ]}
+  />
 
   <div class="info-content">
     {#each sysInfo.split('\n') as line, i}
@@ -62,7 +54,7 @@
       </div>
     {/each}
 
-    {#if !sysInfo && !loading && !error}
+    {#if !sysInfo && !snapshot.loading && !snapshot.error}
       <div class="empty">{t('tools.clickRefresh')}</div>
     {/if}
   </div>

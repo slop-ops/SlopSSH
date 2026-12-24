@@ -19,7 +19,7 @@ def keygen(path):
     )
 
 
-def start_server(root, name, sshd, user, client_key, stack):
+def start_server(root, name, sshd, user, client_key, stack, extra=""):
     key = root / name
     keygen(key)
     fingerprint = subprocess.check_output(
@@ -36,7 +36,7 @@ def start_server(root, name, sshd, user, client_key, stack):
         f"AllowUsers {user}\nStrictModes no\nPasswordAuthentication no\n"
         "KbdInteractiveAuthentication no\nAllowTcpForwarding local\n"
         + ("UsePAM yes\n" if os.environ.get("GITHUB_ACTIONS") == "true" else "")
-        + "PrintMotd no\nSubsystem sftp internal-sftp\n",
+        + "PrintMotd no\nSubsystem sftp internal-sftp\n" + extra,
         encoding="utf-8",
     )
     subprocess.run([sshd, "-t", "-f", str(config)], check=True)

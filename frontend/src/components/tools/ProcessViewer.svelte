@@ -1,136 +1,56 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
-  import * as api from '$lib/api/invoke'
+  import { onDestroy, untrack } from 'svelte'
+  import { signalRemoteProcess, toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
-  import { getCached, setCache } from '$lib/utils/toolCache'
+  import { errorText } from '$lib/tools/errors'
+  import { parseProcesses, type ProcessEntry } from '$lib/tools/ps'
+  import { createRequestScope } from '$lib/tools/requests'
+  import { createResource } from '$lib/tools/resource.svelte'
+  import PanelStatus from './shared/PanelStatus.svelte'
+  import SignalDialog from './shared/SignalDialog.svelte'
 
-  export interface ProcessEntry {
-    pid: string
-    ppid: string
-    user: string
-    cpu: string
-    mem: string
-    vsz: string
-    rss: string
-    tty: string
-    stat: string
-    start: string
-    time: string
-    command: string
-  }
+  const MAX_ROWS = 1000
 
-  let { sessionId }: { sessionId: string } = $props()
+  type SortKey = Exclude<keyof ProcessEntry, 'startTime'>
 
-  let processes = $state<ProcessEntry[]>([])
-  let loading = $state(false)
-  let error = $state('')
+  let { sessionId, hostLabel, isVisible = true }: { sessionId: string; hostLabel: string; isVisible?: boolean } = $props()
+
   let filter = $state('')
-  let sortBy = $state<keyof ProcessEntry>('cpu')
+  let sortBy = $state<SortKey>('cpu')
   let sortDir = $state<'asc' | 'desc'>('desc')
-  let refreshRate = $state<number>(0) // 0 = paused, 3 = 3s, 5 = 5s, 10 = 10s
-  let refreshTimer: ReturnType<typeof setInterval> | null = null
+  let refreshRate = $state<number>(0) // 0 = paused
 
-  // Kill modal state
-  let targetProcess = $state<ProcessEntry | null>(null)
-  let killSignal = $state<string>('15') // 15 = SIGTERM, 9 = SIGKILL, 1 = SIGHUP
+  const scope = untrack(() => createRequestScope(sessionId, toolCancel))
+  onDestroy(scope.dispose)
+
+  const snapshot = createResource({
+    scope,
+    cacheKey: untrack(() => `${sessionId}:processes`),
+    active: () => isVisible,
+    refreshSecs: () => refreshRate,
+    fetch: async (requestId) => {
+      const result = await toolSnapshot(sessionId, requestId, 'processes')
+      const rows = parseProcesses(result.stdout)
+      if (!rows.length) throw result.stderr.trim() || t('remoteTools.noOutput')
+      return { rows, truncated: result.truncated, timedOut: result.timedOut }
+    },
+  })
+
+  let processes = $derived(snapshot.data?.rows ?? [])
+
+  let target = $state.raw<ProcessEntry | null>(null)
   let killing = $state(false)
 
-  $effect(() => {
-    if (sessionId) {
-      const cached = getCached<ProcessEntry[]>(`${sessionId}:processes`)
-      if (cached && cached.length > 0) {
-        processes = cached
-      } else {
-        refresh()
-      }
-    }
-  })
-
-  $effect(() => {
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
-    if (refreshRate > 0 && sessionId) {
-      refreshTimer = setInterval(() => {
-        if (!loading) refresh()
-      }, refreshRate * 1000)
-    }
-  })
-
-  onDestroy(() => {
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
-  })
-
-  async function refresh() {
-    if (!sessionId || loading) return
-    loading = true
-    error = ''
-    try {
-      const result = await api.remoteExec(
-        sessionId,
-        'ps -eo pid,ppid,user,%cpu,%mem,vsz,rss,tty,stat,start,time,args --sort=-%cpu 2>/dev/null || ps -eo pid,ppid,user,%cpu,%mem,vsz,rss,tty,stat,start,time,args 2>/dev/null || ps aux 2>/dev/null',
-        10,
-      )
-      processes = parsePsOutput(result.stdout)
-      setCache(`${sessionId}:processes`, processes)
-    } catch (e) {
-      error = String(e)
-    } finally {
-      loading = false
-    }
-  }
-
-  function parsePsOutput(output: string): ProcessEntry[] {
-    return output
-      .split('\n')
-      .filter((l: string) => l.trim())
-      .map((line: string) => {
-        const trimmed = line.trim()
-        if (trimmed.startsWith('PID') || trimmed.startsWith('USER')) return null
-        const parts = trimmed.split(/\s+/)
-        if (parts.length >= 11) {
-          return {
-            pid: parts[0],
-            ppid: parts[1],
-            user: parts[2],
-            cpu: parts[3],
-            mem: parts[4],
-            vsz: parts[5],
-            rss: parts[6],
-            tty: parts[7],
-            stat: parts[8],
-            start: parts[9],
-            time: parts[10],
-            command: parts.slice(11).join(' ') || parts[10],
-          }
-        }
-        return null
-      })
-      .filter((p): p is ProcessEntry => p !== null)
-  }
-
-  function openKillModal(p: ProcessEntry) {
-    targetProcess = p
-    killSignal = '15' // default to SIGTERM
-  }
-
-  function closeKillModal() {
-    targetProcess = null
-  }
-
-  async function executeKill() {
-    if (!targetProcess || !sessionId) return
+  async function sendSignal(signal: number) {
+    if (!target) return
     killing = true
     try {
-      await api.signalRemoteProcess(sessionId, Number(targetProcess.pid), Number(killSignal))
-      targetProcess = null
-      await refresh()
+      await signalRemoteProcess(sessionId, Number(target.pid), signal, target.startTime)
+      target = null
+      await snapshot.load()
     } catch (e) {
-      error = String(e)
+      target = null
+      snapshot.error = errorText(e)
     } finally {
       killing = false
     }
@@ -150,7 +70,7 @@
 
   let sorted = $derived.by(() => {
     const list = [...filtered]
-    const numericCols: (keyof ProcessEntry)[] = ['pid', 'ppid', 'cpu', 'mem', 'vsz', 'rss']
+    const numericCols: SortKey[] = ['pid', 'ppid', 'cpu', 'mem', 'vsz', 'rss']
     const isNum = numericCols.includes(sortBy)
 
     list.sort((a, b) => {
@@ -167,7 +87,9 @@
     return list
   })
 
-  function toggleSort(col: keyof ProcessEntry) {
+  let visible = $derived(sorted.slice(0, MAX_ROWS))
+
+  function toggleSort(col: SortKey) {
     if (sortBy === col) {
       sortDir = sortDir === 'asc' ? 'desc' : 'asc'
     } else {
@@ -202,8 +124,8 @@
       </select>
     </div>
 
-    <button class="action-btn" onclick={refresh} disabled={loading} title="Refresh process table">
-      {#if loading}
+    <button class="action-btn" onclick={snapshot.load} disabled={snapshot.loading} title="Refresh process table">
+      {#if snapshot.loading}
         <span class="spin">↻</span> Loading...
       {:else}
         <span>↻</span> {t('tools.refresh') || 'Refresh'}
@@ -215,12 +137,23 @@
     </div>
   </div>
 
-  {#if error}
-    <div class="error-banner">
-      <span>⚠️ {error}</span>
-      <button class="dismiss-btn" onclick={() => (error = '')}>✕</button>
+  {#if snapshot.error}
+    <div class="error-banner" role="alert">
+      <span>⚠️ {snapshot.error}</span>
+      <button class="dismiss-btn" onclick={() => (snapshot.error = '')} aria-label={t('remoteTools.dismiss')}>✕</button>
     </div>
   {/if}
+
+  <PanelStatus
+    sampledAt={snapshot.sampledAt}
+    failed={!!snapshot.error}
+    {isVisible}
+    notes={[
+      sorted.length > MAX_ROWS && t('remoteTools.rowsTruncated', { shown: String(MAX_ROWS), total: String(sorted.length) }),
+      snapshot.data?.truncated && t('remoteTools.outputTruncated'),
+      snapshot.data?.timedOut && t('remoteTools.partial'),
+    ]}
+  />
 
   <div class="table-container">
     <table>
@@ -254,7 +187,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each sorted as p (p.pid)}
+        {#each visible as p (p.pid)}
           <tr>
             <td class="mono pid-cell">{p.pid}</td>
             <td class="user-cell">{p.user}</td>
@@ -268,7 +201,7 @@
               <button
                 type="button"
                 class="kill-btn"
-                onclick={() => openKillModal(p)}
+                onclick={() => (target = p)}
                 title={`Terminate PID ${p.pid}`}
               >
                 Kill
@@ -279,7 +212,7 @@
       </tbody>
     </table>
 
-    {#if sorted.length === 0 && !loading}
+    {#if sorted.length === 0 && !snapshot.loading}
       <div class="empty-state">
         <p>{processes.length === 0 ? 'No process data available' : 'No processes match your filter'}</p>
       </div>
@@ -287,48 +220,17 @@
   </div>
 </div>
 
-<!-- Kill Process Modal -->
-{#if targetProcess}
-  <div class="modal-backdrop" onclick={closeKillModal} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="modal-dialog" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
-      <div class="modal-header">
-        <h3>Terminate Process</h3>
-        <button class="close-btn" onclick={closeKillModal}>✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="process-info-box">
-          <div><strong>PID:</strong> <span class="mono">{targetProcess.pid}</span></div>
-          <div><strong>User:</strong> {targetProcess.user}</div>
-          <div><strong>CPU / MEM:</strong> {targetProcess.cpu}% / {targetProcess.mem}%</div>
-          <div class="cmd-preview"><strong>Command:</strong> <code>{targetProcess.command}</code></div>
-        </div>
-
-        <div class="signal-selector">
-          <label class="signal-label" for="kill-signal-select">Signal to Send:</label>
-          <select id="kill-signal-select" bind:value={killSignal} class="signal-select">
-            <option value="15">SIGTERM (15) — Graceful Termination</option>
-            <option value="9">SIGKILL (9) — Force Kill Immediately</option>
-            <option value="1">SIGHUP (1) — Hangup / Reload Configuration</option>
-            <option value="2">SIGINT (2) — Interrupt (Ctrl+C)</option>
-          </select>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" onclick={closeKillModal} disabled={killing}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="btn btn-danger"
-          onclick={executeKill}
-          disabled={killing}
-        >
-          {killing ? 'Sending...' : `Send Signal`}
-        </button>
-      </div>
-    </div>
-  </div>
+{#if target}
+  <SignalDialog
+    pid={target.pid}
+    processName={target.command.split(' ')[0]}
+    detail={target.command}
+    {hostLabel}
+    verified={target.startTime !== null}
+    busy={killing}
+    onConfirm={sendSignal}
+    onCancel={() => (target = null)}
+  />
 {/if}
 
 <style>
@@ -596,144 +498,4 @@
   }
 
   /* Modal Dialog */
-  .modal-backdrop {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.65);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .modal-dialog {
-    background: var(--bg-secondary, #1a1e27);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.15));
-    border-radius: 8px;
-    width: 460px;
-    max-width: 90vw;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-    overflow: hidden;
-  }
-
-  .modal-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-  }
-
-  .modal-header h3 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: #f87171;
-  }
-
-  .close-btn {
-    background: none;
-    border: none;
-    color: var(--text-muted, #64748b);
-    cursor: pointer;
-    font-size: 12px;
-  }
-
-  .modal-body {
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .process-info-box {
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-    border-radius: 6px;
-    padding: 10px 12px;
-    font-size: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .cmd-preview {
-    word-break: break-all;
-    max-height: 80px;
-    overflow-y: auto;
-  }
-
-  .cmd-preview code {
-    color: #93c5fd;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 11px;
-  }
-
-  .signal-selector {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .signal-label {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--text-secondary, #94a3b8);
-  }
-
-  .signal-select {
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.15));
-    border-radius: 6px;
-    color: var(--text-primary, #ffffff);
-    padding: 8px 10px;
-    font-size: 12px;
-    outline: none;
-  }
-
-  .modal-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 10px;
-    padding: 12px 16px;
-    border-top: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-    background: rgba(0, 0, 0, 0.15);
-  }
-
-  .btn {
-    padding: 6px 14px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    border: none;
-    transition: all 0.15s ease;
-  }
-
-  .btn-secondary {
-    background: var(--bg-primary, #232834);
-    color: var(--text-secondary, #cbd5e1);
-  }
-
-  .btn-secondary:hover {
-    background: #2d3342;
-    color: #ffffff;
-  }
-
-  .btn-danger {
-    background: #dc2626;
-    color: #ffffff;
-  }
-
-  .btn-danger:hover {
-    background: #b91c1c;
-  }
-
-  .btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
 </style>

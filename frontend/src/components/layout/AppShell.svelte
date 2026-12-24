@@ -322,6 +322,7 @@ class Workspace implements SessionWorkspace {
   }
 
   function handleSessionDisconnect(sessionId: string) {
+    clearSessionCache(sessionId)
     disconnectedSessionIds.add(sessionId)
     disconnectedSessionIds = new Set(disconnectedSessionIds)
     const targetWs = workspaces.get(sessionId)
@@ -349,6 +350,7 @@ class Workspace implements SessionWorkspace {
     reconnectPhase = 'resolving'
     try {
       await api.sshConnect(sessionId, undefined, undefined, (phase) => { reconnectPhase = phase })
+      clearSessionCache(sessionId)
       disconnectedSessionIds.delete(sessionId)
       disconnectedSessionIds = new Set(disconnectedSessionIds)
       const targetWs = workspaces.get(sessionId)
@@ -892,7 +894,12 @@ class Workspace implements SessionWorkspace {
               </div>
             </div>
             <div class="view" class:hidden={workspace.activeView !== 'tools'} role="tabpanel" aria-label={t('toolbar.tools')}>
-              <ToolsPanel sessionId={workspace.sessionId} />
+              <ToolsPanel
+                sessionId={workspace.sessionId}
+                hostLabel={workspace.host ? `${workspace.name} · ${workspace.host}` : (workspace.name ?? '')}
+                isVisible={activeSessionId === workspace.sessionId && workspace.activeView === 'tools'}
+                isConnected={!disconnectedSessionIds.has(workspace.sessionId)}
+              />
             </div>
           </div>
         </div>

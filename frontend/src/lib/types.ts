@@ -42,6 +42,7 @@ export interface Settings {
   font_size: number
   terminal_scrollback: number
   terminal_copy_on_select: boolean
+  terminal_paste_warning: boolean
   local_shell: ShellProfile
   show_hidden_files: boolean
   default_edit_command: string

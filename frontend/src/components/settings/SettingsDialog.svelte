@@ -1,12 +1,13 @@
 <script lang="ts">
   import CredentialSettings from './CredentialSettings.svelte'
   import LocalShellSettings from './LocalShellSettings.svelte'
+  import ShortcutSettings from './ShortcutSettings.svelte'
+  import { applyInputSettings } from '$lib/commands/boot'
   import { onDestroy } from 'svelte'
   import * as api from '$lib/api/invoke'
   import {
     setTheme,
     persistTheme,
-    setTerminalSettings,
     BUILTIN_THEMES,
     getCustomPalette,
     setCustomPalette,
@@ -31,6 +32,7 @@
   const tabs = [
     { id: 'general', get label() { return t('settings.general') } },
     { id: 'terminal', get label() { return t('settings.terminal') } },
+    { id: 'shortcuts', get label() { return t('keys.editor.tab') } },
     { id: 'files', get label() { return t('settings.fileBrowser') } },
     { id: 'connection', get label() { return t('settings.connection') } },
     { id: 'editor', get label() { return t('settings.editor') } },
@@ -170,6 +172,8 @@
     try {
       settings = await api.getSettings()
       shellError = ''
+      settings.terminal_paste_warning ??= true
+      settings.keyboard_shortcuts ??= ''
       settings.local_shell ??= { choice: 'system', executable: '', args: [], directory: '', environment: {} }
       await loadFonts()
     } catch (e) {
@@ -198,12 +202,7 @@
       if (settings.language) {
         await loadLocale(settings.language)
       }
-      setTerminalSettings({
-        font_family: settings.font_family,
-        font_size: settings.font_size,
-        terminal_scrollback: settings.terminal_scrollback,
-        terminal_copy_on_select: settings.terminal_copy_on_select,
-      })
+      applyInputSettings(settings)
       success = t('settings.saved')
       if (successTimer) clearTimeout(successTimer)
       successTimer = setTimeout(() => (success = ''), 2000)
@@ -413,6 +412,16 @@
                 {t('settings.copyOnSelect')}
               </label>
             </div>
+            <div class="field">
+              <label class="checkbox-label">
+                <input type="checkbox" bind:checked={settings.terminal_paste_warning} />
+                {t('keys.paste.warning')}
+              </label>
+            </div>
+          {/if}
+
+          {#if activeTab === 'shortcuts'}
+            <ShortcutSettings bind:value={settings.keyboard_shortcuts} />
           {/if}
 
           {#if activeTab === 'files'}
@@ -655,6 +664,7 @@
   }
 
   .tabs {
+    flex-wrap: wrap;
     display: flex;
     gap: 2px;
     margin-bottom: 16px;

@@ -10,24 +10,27 @@ mod menu;
 mod state;
 
 use commands::{
-    analyze_remote_directory, archive_create, archive_extract, check_for_updates, clear_tab_state,
-    create_folder, create_session, create_snippet, credential_delete, credential_migrate_legacy,
-    credential_save, credential_status, decide_host_key, delete_session, delete_snippet,
-    deploy_public_key, detect_editors, generate_key_pair, get_app_version, get_settings,
-    get_version, import_ssh_config, import_ssh_config_to_folder, list_local_keys, list_remote_keys,
-    list_sessions, list_snippets, list_system_fonts, load_tab_state, local_get_drives,
-    local_get_home, local_list_dir, local_mkdir, local_remove, local_rename, local_shell_choices,
-    local_terminal_close, local_terminal_open, local_terminal_resize, local_terminal_write,
-    move_session, open_in_editor, plugin_discover, plugin_fire_event, plugin_get_all_settings,
-    plugin_get_setting, plugin_list, plugin_remove, plugin_set_enabled, plugin_set_setting,
-    plugin_show_notification, port_forward_list, port_forward_start, port_forward_stop,
-    read_log_tail, read_public_key, remote_exec, save_settings, save_tab_state,
+    analyze_remote_directory, app_capabilities, archive_create, archive_extract, check_for_updates,
+    clear_tab_state, create_folder, create_session, create_snippet, credential_delete,
+    credential_migrate_legacy, credential_save, credential_status, decide_host_key, delete_session,
+    delete_snippet, deploy_public_key, detect_editors, generate_key_pair, get_app_version,
+    get_settings, get_version, import_ssh_config, import_ssh_config_to_folder, list_local_keys,
+    list_remote_keys, list_sessions, list_snippets, list_system_fonts, load_tab_state,
+    local_get_drives, local_get_home, local_list_dir, local_mkdir, local_remove, local_rename,
+    local_shell_choices, local_terminal_close, local_terminal_open, local_terminal_resize,
+    local_terminal_write, move_session, open_in_editor, port_forward_list, port_forward_start,
+    port_forward_stop, read_log_tail, read_public_key, remote_exec, save_settings, save_tab_state,
     search_remote_files, sftp_connect, sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir,
     sftp_read_file, sftp_remove, sftp_rename, sftp_stat, sftp_write_file, signal_remote_process,
     ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected, ssh_open_shell,
     ssh_resize_shell, ssh_write_shell, transfer_cancel, transfer_clear_completed,
     transfer_download, transfer_list, transfer_upload, update_session, update_snippet,
     update_tray_tooltip,
+};
+#[cfg(feature = "plugins")]
+use commands::{
+    plugin_commands, plugin_grant, plugin_list, plugin_remove, plugin_revoke, plugin_run_command,
+    plugin_set_enabled,
 };
 use state::AppState;
 
@@ -165,20 +168,29 @@ pub fn run() {
             list_system_fonts,
             check_for_updates,
             update_tray_tooltip,
+            app_capabilities,
+            #[cfg(feature = "plugins")]
             plugin_list,
-            plugin_discover,
+            #[cfg(feature = "plugins")]
+            plugin_grant,
+            #[cfg(feature = "plugins")]
             plugin_set_enabled,
+            #[cfg(feature = "plugins")]
+            plugin_revoke,
+            #[cfg(feature = "plugins")]
             plugin_remove,
-            plugin_get_setting,
-            plugin_set_setting,
-            plugin_get_all_settings,
-            plugin_fire_event,
-            plugin_show_notification,
+            #[cfg(feature = "plugins")]
+            plugin_commands,
+            #[cfg(feature = "plugins")]
+            plugin_run_command,
             save_tab_state,
             load_tab_state,
             clear_tab_state,
         ])
         .setup(move |app| {
+            #[cfg(feature = "plugins")]
+            commands::start_plugins(app.handle());
+
             let app_menu = menu::create_menu(app.handle())?;
             app.set_menu(app_menu)?;
 

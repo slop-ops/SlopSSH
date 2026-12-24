@@ -3,7 +3,12 @@ name = "slopssh-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Core library for SlopSSH — SSH engine, session management, and configuration"
+
+[features]
+# Preview Wasm plugin runtime. Off by default; see docs/plugins.md.
+plugins = ["dep:wasmtime"]
 
 [dependencies]
 serde = { workspace = true }
@@ -24,8 +29,9 @@ async-trait = "0.1"
 keyring = "4.0.0"
 keyring-core = "1.0.0"
 portable-pty = "0.9"
-reqwest = { version = "0.13", features = ["json"], default-features = false }
-wasmtime = "30"
+reqwest = { version = "0.13", features = ["json", "rustls"], default-features = false }
+semver = "1"
+wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std"], optional = true }
 sha2 = "0.11"
 aes-gcm = "0.10.3"
 tracing-appender = "0.2.5"
@@ -35,3 +41,10 @@ nix = { version = "0.28", features = ["poll", "signal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+wat = "1"
+
+[[example]]
+name = "validate-plugin"
+required-features = ["plugins"]

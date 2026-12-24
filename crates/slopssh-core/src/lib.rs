@@ -7,6 +7,7 @@ pub mod file_transfer;
 pub mod filesystem;
 pub mod local_terminal;
 pub mod logging;
+#[cfg(feature = "plugins")]
 pub mod plugin;
 pub mod scripts;
 pub mod session;

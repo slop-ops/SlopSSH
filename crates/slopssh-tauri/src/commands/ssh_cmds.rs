@@ -186,6 +186,13 @@ async fn establish_session(
     }
     manager.install(session_id.clone(), session).await;
     drop(manager);
+    #[cfg(feature = "plugins")]
+    super::plugin_cmds::announce_connection(
+        state,
+        &session_id,
+        slopssh_core::plugin::ConnectionState::Connected,
+    )
+    .await;
 
     if save_password.unwrap_or(false)
         && let Some(ref pw) = password
@@ -238,7 +245,16 @@ pub async fn ssh_disconnect(state: State<'_, AppState>, session_id: String) -> R
     ssh_manager
         .disconnect(&session_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    drop(ssh_manager);
+    #[cfg(feature = "plugins")]
+    super::plugin_cmds::announce_connection(
+        &state,
+        &session_id,
+        slopssh_core::plugin::ConnectionState::Disconnected,
+    )
+    .await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -348,7 +364,7 @@ pub async fn ssh_close_shell(
         .map_err(|e| e.to_string())
 }
 
-fn find_session<'a>(
+pub(super) fn find_session<'a>(
     folder: &'a slopssh_core::session::folder::SessionFolder,
     id: &str,
 ) -> Option<&'a slopssh_core::session::info::SessionInfo> {

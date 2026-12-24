@@ -2,6 +2,7 @@ pub mod import_cmds;
 pub mod key_cmds;
 pub mod local_fs_cmds;
 pub mod local_terminal_cmds;
+#[cfg(feature = "plugins")]
 pub mod plugin_cmds;
 pub mod port_forward_cmds;
 pub mod session_cmds;
@@ -18,6 +19,7 @@ pub use import_cmds::*;
 pub use key_cmds::*;
 pub use local_fs_cmds::*;
 pub use local_terminal_cmds::*;
+#[cfg(feature = "plugins")]
 pub use plugin_cmds::*;
 pub use port_forward_cmds::*;
 pub use session_cmds::{
@@ -28,8 +30,8 @@ pub use sftp_cmds::*;
 pub use snippet_cmds::{create_snippet, delete_snippet, list_snippets, update_snippet};
 pub use ssh_cmds::*;
 pub use system_cmds::{
-    check_for_updates, detect_editors, get_settings, get_version, list_system_fonts,
-    open_in_editor, save_settings, update_tray_tooltip,
+    app_capabilities, check_for_updates, detect_editors, get_settings, get_version,
+    list_system_fonts, open_in_editor, save_settings, update_tray_tooltip,
 };
 pub use tab_state_cmds::*;
 pub use tools_cmds::*;

@@ -23,6 +23,7 @@
     onNewSession,
     onImport,
     onDisconnect,
+    onNavigate,
   }: {
     workspace: Workspace
     profiles: Profiles
@@ -31,7 +32,19 @@
     onNewSession: (folderId?: string) => void
     onImport: () => void
     onDisconnect: (profileId: string) => void
+    /** A destination was chosen, even if it was already showing. */
+    onNavigate: () => void
   } = $props()
+
+  function showHost(id: string) {
+    onNavigate()
+    workspace.showHost(id)
+  }
+
+  function openLocal() {
+    onNavigate()
+    workspace.openLocal()
+  }
 
   interface Row {
     depth: number
@@ -209,11 +222,11 @@
         <button type="button" class="icon-button" onclick={onExpand} aria-label={t('shell.rail.expand')} title={t('shell.rail.expand')}>
           <Icon name="chevron-right" />
         </button>
-        <button type="button" class="icon-button" onclick={() => workspace.openLocal()} aria-label={t('shell.empty.local')} title={t('shell.empty.local')}>
+        <button type="button" class="icon-button" onclick={openLocal} aria-label={t('shell.empty.local')} title={t('shell.empty.local')}>
           <Icon name="terminal" />
         </button>
         {#each connected as host (host.id)}
-          <button type="button" class="icon-button initials" onclick={() => workspace.showHost(host.id)} aria-label="{host.name}, {t('shell.status.connected')}" title={host.name}>
+          <button type="button" class="icon-button initials" onclick={() => showHost(host.id)} aria-label="{host.name}, {t('shell.status.connected')}" title={host.name}>
             {host.name.slice(0, 2)}
           </button>
         {/each}
@@ -276,7 +289,7 @@
       {/if}
 
       <div class="local">
-        <button type="button" class="row-main" onclick={() => workspace.openLocal()}>
+        <button type="button" class="row-main" onclick={openLocal}>
           <Icon name="terminal" />
           <span class="name">{t('shell.empty.local')}</span>
         </button>
@@ -329,7 +342,7 @@
                     ondragstart={(event) => event.dataTransfer?.setData('text/plain', host.id)}
                     oncontextmenu={(event) => hostMenu(event, host)}
                   >
-                    <button type="button" class="row-main" onclick={() => workspace.showHost(host.id)}>
+                    <button type="button" class="row-main" onclick={() => showHost(host.id)}>
                       <span class="status {status}"><Icon name={STATUS_ICONS[status]} /></span>
                       <span class="text">
                         <span class="name" id="host-{host.id}">{profileName(host, host.id)}</span>

@@ -196,6 +196,7 @@
         onNewSession={(folderId) => (newSession = { folderId: folderId ?? null })}
         onImport={() => (showImport = true)}
         onDisconnect={requestDisconnect}
+        onNavigate={() => (overlayOpen = false)}
       />
     </div>
     {#if narrow.current}

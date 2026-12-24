@@ -321,6 +321,40 @@ test('explains Files and Tools for a local pane and keeps hidden tools quiet', a
   await expect(page.getByText('fixture-daemon')).toBeHidden()
 })
 
+test('takes a search result to the editor and to its folder in Files', async ({ page }) => {
+  await start(page)
+  await hostRow(page, 'Alpha').getByRole('button', { name: /^Alpha/ }).click()
+  await ready(page)
+  await view(page, 'Tools').click()
+  await page.getByRole('tab', { name: 'Search', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('report*')
+  await page.keyboard.press('Enter')
+
+  await page.getByRole('button', { name: 'Open', exact: true }).click()
+  await expect(view(page, 'Files')).toHaveAttribute('aria-pressed', 'true')
+  const editor = page.getByRole('region', { name: 'Editor: report.txt' })
+  await expect(editor.getByText('/var/log/app/report.txt')).toBeVisible()
+  await editor.getByRole('button', { name: 'Close' }).click()
+
+  await view(page, 'Tools').click()
+  await page.getByRole('button', { name: 'Show in files' }).click()
+  const remote = page.getByRole('region', { name: 'Remote server (SFTP)' })
+  await expect(remote.getByRole('button', { name: 'log', exact: true })).toBeVisible()
+  await expect(remote.getByRole('button', { name: 'app', exact: true })).toBeVisible()
+})
+
+test('closes the narrow sidebar when the showing host is chosen again', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 400 })
+  await start(page)
+  await page.getByRole('button', { name: 'Show sidebar' }).click()
+  await hostRow(page, 'Alpha').getByRole('button', { name: /^Alpha/ }).click()
+  await ready(page)
+  await page.getByRole('button', { name: 'Show sidebar' }).click()
+  await hostRow(page, 'Alpha').getByRole('button', { name: /^Alpha/ }).click()
+  await expect(rail(page)).toBeHidden()
+  await expect(page.getByRole('tab')).toHaveCount(1)
+})
+
 async function violations(page: Page) {
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
   return result.violations.map((item) => `${item.id}: ${item.nodes.map((node) => node.target.join(' ')).join(', ')}`)

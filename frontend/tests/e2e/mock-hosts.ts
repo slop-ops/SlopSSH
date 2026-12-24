@@ -90,6 +90,8 @@ internals.invoke = async (command, args, options) => {
     case 'ssh_resize_shell':
     case 'tool_cancel':
       return
+    case 'search_remote_files':
+      return { entries: [{ path: '/var/log/app/report.txt', isDir: false }], truncated: false, timedOut: false, denied: false }
     case 'tool_capabilities':
       return {
         exec: true, sftp: true, system: 'Linux', user: 'ann', host: input.sessionId,

@@ -117,7 +117,10 @@ impl Journal {
     }
 
     fn set_live(&self, id: &str, live: bool) {
-        let mut set = self.live.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut set = self
+            .live
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         if live {
             set.insert(id.to_string());
         } else {

@@ -316,7 +316,9 @@ impl russh_sftp::server::Handler for Session {
             return Err(StatusCode::PermissionDenied);
         }
         let mut options = std::fs::OpenOptions::new();
-        options.read(pflags.contains(OpenFlags::READ)).write(writing);
+        options
+            .read(pflags.contains(OpenFlags::READ))
+            .write(writing);
         if pflags.contains(OpenFlags::EXCLUDE) {
             options.create_new(true);
         } else {

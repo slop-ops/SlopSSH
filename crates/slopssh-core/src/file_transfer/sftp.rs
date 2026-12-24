@@ -38,6 +38,37 @@ pub trait Connector: Send + Sync {
     async fn open(&self) -> Result<Box<dyn SftpStream>>;
 }
 
+pub type SshHandle = Arc<Handle<ClientHandler>>;
+
+type HandleLookup =
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Option<SshHandle>> + Send>> + Send + Sync>;
+
+/// Opens channels on whatever connection the lookup returns at that moment.
+pub struct SshConnector {
+    lookup: HandleLookup,
+}
+
+impl SshConnector {
+    pub fn new<F>(lookup: impl Fn() -> F + Send + Sync + 'static) -> Self
+    where
+        F: Future<Output = Option<SshHandle>> + Send + 'static,
+    {
+        Self {
+            lookup: Box::new(move || Box::pin(lookup())),
+        }
+    }
+}
+
+#[async_trait]
+impl Connector for SshConnector {
+    async fn open(&self) -> Result<Box<dyn SftpStream>> {
+        let handle = (self.lookup)()
+            .await
+            .ok_or_else(|| TransferError::new(ErrorKind::Lost, "Not connected to this host"))?;
+        open_channel(&handle).await
+    }
+}
+
 /// Opens an `sftp` subsystem channel on an established SSH connection.
 pub async fn open_channel(handle: &Handle<ClientHandler>) -> Result<Box<dyn SftpStream>> {
     let lost = |step: &str, error: russh::Error| {
@@ -201,10 +232,7 @@ impl Remote {
             .ok_or_else(|| TransferError::other("The server returned no path"))
     }
 
-    fn found(
-        result: Result<russh_sftp::protocol::Attrs>,
-        path: &str,
-    ) -> Result<Option<Meta>> {
+    fn found(result: Result<russh_sftp::protocol::Attrs>, path: &str) -> Result<Option<Meta>> {
         match result {
             Ok(reply) => Ok(Some(meta(&reply.attrs))),
             Err(error) if error.kind == ErrorKind::NotFound => Ok(None),
@@ -484,9 +512,7 @@ impl Endpoint for Remote {
         let mut data = Vec::new();
         wire_string(from, &mut data);
         wire_string(to, &mut data);
-        let reply = self
-            .call(self.session.extended(POSIX_RENAME, data))
-            .await?;
+        let reply = self.call(self.session.extended(POSIX_RENAME, data)).await?;
         match reply {
             Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(()),
             Packet::Status(status) => {

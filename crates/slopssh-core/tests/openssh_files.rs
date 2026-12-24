@@ -122,11 +122,7 @@ impl Fixture {
         id
     }
 
-    async fn wait(
-        &self,
-        id: &str,
-        done: impl Fn(&TransferProgress) -> bool,
-    ) -> TransferProgress {
+    async fn wait(&self, id: &str, done: impl Fn(&TransferProgress) -> bool) -> TransferProgress {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let progress = self.engine.get_progress(id).await.unwrap();
@@ -197,7 +193,10 @@ async fn files_survive_real_openssh_failures() {
         std::fs::write(fixture.local(name), &data).unwrap();
         let up = fixture.run(&ssh, Upload, name, Prompt).await;
         assert_eq!(up.status, Committed, "{:?}", up.error);
-        assert_eq!(digest(&fixture.remote(name)), Sha256::digest(&data).to_vec());
+        assert_eq!(
+            digest(&fixture.remote(name)),
+            Sha256::digest(&data).to_vec()
+        );
         std::fs::remove_file(fixture.local(name)).unwrap();
         let down = fixture.run(&ssh, Download, name, Prompt).await;
         assert_eq!(down.status, Committed, "{:?}", down.error);
@@ -206,8 +205,11 @@ async fn files_survive_real_openssh_failures() {
 
     // Replacement through posix-rename keeps permissions; plain rename never replaces.
     std::fs::write(fixture.remote("file"), "original").unwrap();
-    std::fs::set_permissions(fixture.remote("file"), std::fs::Permissions::from_mode(0o640))
-        .unwrap();
+    std::fs::set_permissions(
+        fixture.remote("file"),
+        std::fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
     std::fs::write(fixture.local("file"), "replacement").unwrap();
     assert_eq!(
         fixture.run(&ssh, Upload, "file", Prompt).await.error_kind,
@@ -226,7 +228,10 @@ async fn files_survive_real_openssh_failures() {
     assert_eq!(std::fs::read(fixture.remote("file")).unwrap(), b"original");
     let replaced = fixture.run(&ssh, Upload, "file", Overwrite).await;
     assert_eq!(replaced.status, Committed, "{:?}", replaced.error);
-    assert_eq!(std::fs::read(fixture.remote("file")).unwrap(), b"replacement");
+    assert_eq!(
+        std::fs::read(fixture.remote("file")).unwrap(),
+        b"replacement"
+    );
     let mode = std::fs::metadata(fixture.remote("file"))
         .unwrap()
         .permissions()
@@ -265,7 +270,9 @@ async fn files_survive_real_openssh_failures() {
 
     // Editor: line endings survive and a concurrent change is reported.
     std::fs::write(fixture.remote("notes"), "a\r\nb\r\n").unwrap();
-    let opened = editor::open(&remote, &fixture.remote("notes")).await.unwrap();
+    let opened = editor::open(&remote, &fixture.remote("notes"))
+        .await
+        .unwrap();
     let request = |text| SaveRequest {
         path: "",
         text,
@@ -328,7 +335,11 @@ async fn files_survive_real_openssh_failures() {
         ["$(touch pwned) 'x'", "-rf"]
     );
     assert!(!fixture.remote.join("pwned").exists());
-    assert!(!names(&fixture.remote).iter().any(|name| name.contains("slopssh-part")));
+    assert!(
+        !names(&fixture.remote)
+            .iter()
+            .any(|name| name.contains("slopssh-part"))
+    );
 
     // Cancel midway over the real connection.
     std::fs::write(fixture.remote("big"), "precious").unwrap();

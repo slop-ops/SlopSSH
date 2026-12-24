@@ -77,7 +77,11 @@ async fn round_trips_empty_small_large_and_unicode_files() {
         let id = format!("down-{name}");
         harness.download(&id, name, Prompt).await;
         let downloaded = harness.finished(&id).await;
-        assert_eq!(downloaded.status, Committed, "{name}: {:?}", downloaded.error);
+        assert_eq!(
+            downloaded.status, Committed,
+            "{name}: {:?}",
+            downloaded.error
+        );
         assert_eq!(sha(&harness.local.read(name)), sha(&data), "down {name}");
     }
     assert_eq!(harness.remote.names().len(), 6);
@@ -129,7 +133,10 @@ async fn cancelling_midway_keeps_the_original_and_removes_the_partial_file() {
         assert!(harness.engine.cancel("t").await);
         gate.release();
         assert_eq!(harness.finished("t").await.status, Cancelled, "{upload}");
-        assert_eq!(harness.states("t"), [Queued, Running, Cancelling, Cancelled]);
+        assert_eq!(
+            harness.states("t"),
+            [Queued, Running, Cancelling, Cancelled]
+        );
         assert_untouched(&harness, upload);
         assert_eq!(harness.abandoned().await, 0);
     }
@@ -177,7 +184,12 @@ async fn losing_the_server_midway_keeps_the_original_and_lists_the_partial_file(
         let failed = harness.finished("t").await;
         gate.release();
         assert_eq!(failed.status, Failed);
-        assert_eq!(failed.error_kind, Some(ErrorKind::Lost), "{:?}", failed.error);
+        assert_eq!(
+            failed.error_kind,
+            Some(ErrorKind::Lost),
+            "{:?}",
+            failed.error
+        );
 
         if !upload {
             // The local side was reachable, so the partial file is gone.

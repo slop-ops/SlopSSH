@@ -227,7 +227,9 @@ mod tests {
         round_trip(b"a\rb");
         round_trip(b"a\r\nb\nc\rd");
         round_trip("\u{feff}héllo ü\r\n".as_bytes());
-        round_trip(&[0xFF, 0xFE, b'a', 0, b'\r', 0, b'\n', 0, 0x3D, 0xD8, 0x00, 0xDE]);
+        round_trip(&[
+            0xFF, 0xFE, b'a', 0, b'\r', 0, b'\n', 0, 0x3D, 0xD8, 0x00, 0xDE,
+        ]);
         round_trip(&[0xFE, 0xFF, 0, b'a', 0, b'\n']);
     }
 

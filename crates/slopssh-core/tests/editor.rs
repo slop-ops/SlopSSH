@@ -163,10 +163,7 @@ async fn a_change_during_the_save_is_reported_and_kept() {
         editor.files.write("file", b"a newer version");
         gate.release();
     };
-    let (outcome, ()) = tokio::join!(
-        editor.save("file", "mine", &opened, SaveMode::Check),
-        edit
-    );
+    let (outcome, ()) = tokio::join!(editor.save("file", "mine", &opened, SaveMode::Check), edit);
     assert!(matches!(
         outcome.unwrap(),
         SaveOutcome::Conflict { current: Some(_) }
@@ -237,5 +234,8 @@ async fn refuses_binary_undecodable_oversized_and_special_files() {
         editor.open("absent").await.unwrap_err().kind,
         ErrorKind::NotFound
     );
-    assert!(editor.server.logged("Read") < 10, "the huge file was never read");
+    assert!(
+        editor.server.logged("Read") < 10,
+        "the huge file was never read"
+    );
 }

@@ -14,8 +14,7 @@ use super::endpoint::{Endpoint, Kind, Local, Meta, Result, missing};
 use super::error::{ErrorKind, TransferError};
 use super::journal::{Journal, Owner};
 use super::progress::{
-    ConflictResolution, Stamp, TransferDirection, TransferProgress, TransferRequest,
-    TransferStatus,
+    ConflictResolution, Stamp, TransferDirection, TransferProgress, TransferRequest, TransferStatus,
 };
 use super::sftp::{Connector, REQUEST_TIMEOUT, Remote};
 
@@ -304,7 +303,9 @@ fn start(shared: Arc<Shared>, id: String, attempt: u32) {
     // The supervisor reports a final state even if the task panics.
     tokio::spawn(async move {
         let outcome = task.await.unwrap_or_else(|error| {
-            Err(TransferError::other(format!("Transfer task failed: {error}")))
+            Err(TransferError::other(format!(
+                "Transfer task failed: {error}"
+            )))
         });
         shared.finish(&id, attempt, outcome);
     });
@@ -359,7 +360,9 @@ impl TransferEngine {
         let report = {
             let mut jobs = lock(&self.shared.jobs);
             if jobs.iter().any(|job| job.progress.id == id) {
-                return Err(TransferError::other(format!("Transfer {id} already exists")));
+                return Err(TransferError::other(format!(
+                    "Transfer {id} already exists"
+                )));
             }
             jobs.push(Job {
                 new,
@@ -636,7 +639,7 @@ mod tests {
         let mut in_progress = TransferProgress::new("p1".to_string(), 100);
         in_progress.status = TransferStatus::Running;
 
-                insert(&engine, completed);
+        insert(&engine, completed);
         insert(&engine, failed);
         insert(&engine, cancelled);
         insert(&engine, queued);
@@ -658,7 +661,7 @@ mod tests {
         let p1 = TransferProgress::new("a".to_string(), 100);
         let p2 = TransferProgress::new("b".to_string(), 200);
 
-                insert(&engine, p1);
+        insert(&engine, p1);
         insert(&engine, p2);
 
         let list = engine.list_progress().await;

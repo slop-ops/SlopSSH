@@ -218,9 +218,7 @@ impl Staged<'_> {
             )));
         }
         if let Some(replaced) = &self.plan.replacing {
-            self.endpoint
-                .copy_attributes(&self.temp, replaced)
-                .await?;
+            self.endpoint.copy_attributes(&self.temp, replaced).await?;
         }
         Ok(())
     }

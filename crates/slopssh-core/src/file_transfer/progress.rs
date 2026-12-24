@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::error::ErrorKind;
+
 /// Direction of a file transfer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum TransferDirection {
@@ -14,16 +16,25 @@ pub enum TransferDirection {
 /// Current status of a file transfer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum TransferStatus {
-    /// Waiting to start.
+    /// Waiting for a free slot on its host.
     Queued,
-    /// Actively transferring data.
-    InProgress,
-    /// Transfer finished successfully.
-    Completed,
-    /// Transfer failed with an error.
-    Failed,
-    /// Transfer was cancelled by the user.
+    /// Copying into the staged file.
+    Running,
+    /// Cancellation was requested and the staged file is being removed.
+    Cancelling,
+    /// Cancelled; the destination was not touched.
     Cancelled,
+    /// Failed with an error; see the error message.
+    Failed,
+    /// The staged file replaced the destination.
+    Committed,
+}
+
+impl TransferStatus {
+    /// Whether the transfer can no longer change without a retry.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Cancelled | Self::Failed | Self::Committed)
+    }
 }
 
 /// Strategy for handling file name conflicts during transfer.
@@ -35,8 +46,16 @@ pub enum ConflictResolution {
     Skip,
     /// Transfer with a renamed filename.
     Rename,
-    /// Ask the user what to do.
+    /// Ask the user what to do: an existing destination fails the transfer.
     Prompt,
+}
+
+/// Identity of a file as it was shown to the user or captured at staging.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    /// Milliseconds since the Unix epoch (whole seconds for remote files).
+    pub modified_ms: u64,
 }
 
 /// Describes a requested file transfer operation.
@@ -56,6 +75,9 @@ pub struct TransferRequest {
     pub file_size: u64,
     /// How to handle name conflicts.
     pub conflict_resolution: ConflictResolution,
+    /// The destination the user approved overwriting.
+    #[serde(default)]
+    pub expected: Option<Stamp>,
 }
 
 /// Tracks the real-time progress of a file transfer.
@@ -73,6 +95,24 @@ pub struct TransferProgress {
     pub error: Option<String>,
     /// Current transfer speed in bytes per second.
     pub speed_bps: f64,
+    #[serde(default)]
+    pub error_kind: Option<ErrorKind>,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default = "default_direction")]
+    pub direction: TransferDirection,
+    #[serde(default)]
+    pub source_path: String,
+    /// The destination; updated to the final name once committed.
+    #[serde(default)]
+    pub dest_path: String,
+    /// Increases with every change so that late events can be discarded.
+    #[serde(default)]
+    pub seq: u64,
+}
+
+fn default_direction() -> TransferDirection {
+    TransferDirection::Upload
 }
 
 impl TransferProgress {
@@ -85,6 +125,12 @@ impl TransferProgress {
             status: TransferStatus::Queued,
             error: None,
             speed_bps: 0.0,
+            error_kind: None,
+            session_id: String::new(),
+            direction: default_direction(),
+            source_path: String::new(),
+            dest_path: String::new(),
+            seq: 0,
         }
     }
 
@@ -143,7 +189,7 @@ mod tests {
     #[test]
     fn test_transfer_status_equality() {
         assert_eq!(TransferStatus::Queued, TransferStatus::Queued);
-        assert_ne!(TransferStatus::Queued, TransferStatus::InProgress);
+        assert_ne!(TransferStatus::Queued, TransferStatus::Running);
         assert_ne!(TransferStatus::Failed, TransferStatus::Cancelled);
     }
 
@@ -167,14 +213,14 @@ mod tests {
     fn test_transfer_progress_serialize_deserialize() {
         let mut p = TransferProgress::new("t1".to_string(), 1024);
         p.bytes_transferred = 512;
-        p.status = TransferStatus::InProgress;
+        p.status = TransferStatus::Running;
         p.speed_bps = 1234.5;
         let json = serde_json::to_string(&p).unwrap();
         let parsed: TransferProgress = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.id, "t1");
         assert_eq!(parsed.bytes_transferred, 512);
         assert_eq!(parsed.total_bytes, 1024);
-        assert_eq!(parsed.status, TransferStatus::InProgress);
+        assert_eq!(parsed.status, TransferStatus::Running);
         assert_eq!(parsed.speed_bps, 1234.5);
     }
 
@@ -182,8 +228,8 @@ mod tests {
     fn test_transfer_status_serialize_deserialize() {
         for status in [
             TransferStatus::Queued,
-            TransferStatus::InProgress,
-            TransferStatus::Completed,
+            TransferStatus::Running,
+            TransferStatus::Committed,
             TransferStatus::Failed,
             TransferStatus::Cancelled,
         ] {
@@ -220,6 +266,7 @@ mod tests {
             dest_path: "/local/file.txt".to_string(),
             file_size: 4096,
             conflict_resolution: ConflictResolution::Overwrite,
+            expected: None,
         };
         assert_eq!(req.id, "r1");
         assert_eq!(req.session_id, "s1");

@@ -38,6 +38,9 @@ Open Settings, then Plugins (preview). A new plugin runs nothing until you choos
 plugin id, version and the SHA-256 of its manifest and module. Changing either
 file asks again.
 
+Commands of enabled plugins also appear in the command palette as `Name: title`
+and can be given a shortcut.
+
 - **Disable** keeps consent and stops the plugin, also after a restart.
 - **Revoke access** forgets consent.
 - **Uninstall** revokes and deletes the plugin's directory.

@@ -81,7 +81,8 @@ test('keeps a rebound shortcut after a reload', async ({ page }) => {
   await page.keyboard.press('Control+,')
   const dialog = page.getByRole('dialog', { name: 'Settings' })
   await dialog.getByRole('tab', { name: 'Shortcuts' }).click()
-  await expect(dialog.getByRole('tab', { name: 'Plugins' })).toBeInViewport({ ratio: 1 })
+  // The last tab of a build without the plugin preview.
+  await expect(dialog.getByRole('tab', { name: 'Editor' })).toBeInViewport({ ratio: 1 })
   await dialog.getByRole('searchbox', { name: 'Search shortcuts' }).fill('new local')
   const row = dialog.locator('[data-command="tab.newLocal"]')
   const record = row.getByRole('button', { name: 'Record shortcut for New local terminal' })

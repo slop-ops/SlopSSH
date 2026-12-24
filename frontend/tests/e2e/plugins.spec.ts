@@ -27,7 +27,9 @@ test('has no plugin settings in a build without the feature', async ({ page }) =
 test('runs a plugin only between consent and revocation', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('fixture-plugins', 'on'))
   const dialog = await openSettings(page)
-  await dialog.getByRole('tab', { name: 'Plugins (preview)' }).click()
+  const tab = dialog.getByRole('tab', { name: 'Plugins (preview)' })
+  await expect(tab).toBeInViewport({ ratio: 1 })
+  await tab.click()
   const plugin = dialog.getByRole('listitem', { name: 'Hello' })
   await expect(plugin.getByText('Show notifications in the app')).toBeVisible()
   await expect(plugin.getByText('Not allowed', { exact: true })).toBeVisible()
@@ -47,8 +49,25 @@ test('runs a plugin only between consent and revocation', async ({ page }) => {
     .analyze()
   expect(accessibility.violations).toEqual([])
 
+  // An enabled plugin's command is also in the palette.
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
+  await page.keyboard.press('Control+Shift+P')
+  const palette = page.getByRole('dialog', { name: 'Command palette' })
+  const entry = palette.getByRole('option', { name: 'Hello: Say hello' })
+  await entry.click()
+  await expect(page.getByText('Hello · Greeting: from the fixture')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Open settings' }).click()
+  await dialog.getByRole('tab', { name: 'Plugins (preview)' }).click()
+
   await plugin.getByRole('button', { name: 'Disable' }).click()
   await expect(command).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
+  await page.keyboard.press('Control+Shift+P')
+  await expect(palette.getByRole('option').first()).toBeVisible()
+  await expect(entry).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Open settings' }).click()
+  await dialog.getByRole('tab', { name: 'Plugins (preview)' }).click()
   await plugin.getByRole('button', { name: 'Revoke access' }).click()
   await expect(allow).toBeVisible()
 

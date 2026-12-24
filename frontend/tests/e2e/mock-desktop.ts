@@ -38,6 +38,10 @@ const plugin = {
 
 async function pluginCommand(command: string, args: unknown) {
   const { pluginId, contentHash, enabled, commandId } = (args ?? {}) as Record<string, unknown>
+  if (command === 'plugin_commands') {
+    if (plugin.status !== 'enabled') return []
+    return [{ pluginId: plugin.id, pluginName: plugin.name, commandId: 'greet', title: 'Say hello' }]
+  }
   if (command !== 'plugin_list' && pluginId !== plugin.id) throw 'Plugin not found'
   switch (command) {
     case 'plugin_list':

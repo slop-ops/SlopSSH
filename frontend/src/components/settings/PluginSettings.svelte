@@ -11,6 +11,7 @@
     type PluginPermission,
     type PluginStatus,
   } from '$lib/api/plugins'
+  import { syncPluginCommands } from '$lib/commands/plugins'
   import type { CustomPalette } from '$lib/terminal/themes'
   import { t } from '$lib/utils/i18n'
 
@@ -53,6 +54,7 @@
     }
     // A failed action can still have changed state, such as a fault.
     await refresh()
+    await syncPluginCommands().catch((reason) => (error = String(reason)))
     confirmingRemoval = ''
     busy = false
   }

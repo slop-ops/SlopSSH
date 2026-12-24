@@ -309,5 +309,29 @@
     "updateAvailable": "Update available: {version}",
     "updateFailed": "Failed to check for updates",
     "description": "Cross-platform SSH/SCP/SFTP client built with Rust, Tauri, and Svelte."
+  },
+  "workspace": {
+    "localShell": "Local shell",
+    "paneLabel": "{host}, {state}",
+    "zoomPane": "Zoom pane: {host}",
+    "unzoomPane": "Restore panes: {host}",
+    "closePane": "Close pane: {host}",
+    "resizePanes": "Resize panes",
+    "state": {
+      "offline": "Offline",
+      "connecting": "Connecting…",
+      "live": "Connected",
+      "exited": "Exited",
+      "lost": "Connection lost"
+    },
+    "notice": {
+      "corrupt": "The saved layout was damaged and has been set aside.",
+      "repaired": "Parts of the saved layout were invalid and have been repaired.",
+      "newerVersion": "The saved layout is from a newer SlopSSH. It is left unchanged, and changes made now will not be saved.",
+      "unreadable": "The saved layout could not be read. Changes made now will not be saved.",
+      "backup": "Original: {path}",
+      "dismiss": "Dismiss",
+      "saveFailed": "The layout could not be saved."
+    }
   }
 }

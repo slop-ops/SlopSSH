@@ -1,172 +1,259 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import Icon from '../common/Icon.svelte'
+  import JumpHostList from './JumpHostList.svelte'
+  import SecretField from './SecretField.svelte'
+  import './fields.css'
   import * as api from '$lib/api/invoke'
   import { x11Available } from '$lib/api/routes'
+  import { credentialExists } from '$lib/api/secrets'
+  import { formFrom, plan, problem, sameAddress } from '$lib/session/form'
   import { t } from '$lib/utils/i18n'
-  import type { AuthType, SessionFolder } from '$lib/types'
+  import type { SessionFolder, SessionInfo } from '$lib/types'
 
+  /** Creates a saved host, or edits `session`. */
   let {
     onclose,
     initialFolderId,
+    session,
   }: {
     onclose: () => void
     initialFolderId?: string | null
+    session?: SessionInfo
   } = $props()
 
-  let name = $state('')
-  let host = $state('')
-  let port = $state(22)
-  let username = $state('')
-  let authType = $state<AuthType>('password')
-  let password = $state('')
-  let keyPath = $state('')
-  let folderId = $state<string>(untrack(() => initialFolderId ?? ''))
-  let x11Forwarding = $state(false)
+  /** What is being edited. A new host becomes this once it has been written. */
+  let original = $state.raw<SessionInfo | null>(untrack(() => session ?? null))
+  const loaded = untrack(() => formFrom(session ?? null, initialFolderId ?? ''))
+  let form = $state(untrack(() => ({ ...loaded, jumps: loaded.jumps.map((jump) => ({ ...jump })) })))
+  let passwordSaved = $state(false)
+  let proxySaved = $state(false)
   let x11Offered = $state(false)
-  let availableFolders = $state<Array<{ id: string; name: string }>>([])
+  let folders = $state<{ id: string; name: string }[]>([])
   let saving = $state(false)
   let error = $state('')
+  const title = untrack(() => t(session ? 'sessionForm.editTitle' : 'session.newSession'))
 
-  function extractFolders(folder: SessionFolder, prefix = ''): Array<{ id: string; name: string }> {
-    const list: Array<{ id: string; name: string }> = []
-    for (const sub of folder.folders || []) {
-      const label = prefix ? `${prefix} / ${sub.name}` : sub.name
-      list.push({ id: sub.id, name: label })
-      list.push(...extractFolders(sub, label))
-    }
-    return list
+  function flatten(folder: SessionFolder, prefix = ''): { id: string; name: string }[] {
+    return (folder.folders ?? []).flatMap((sub) => {
+      const name = prefix ? `${prefix} / ${sub.name}` : sub.name
+      return [{ id: sub.id, name }, ...flatten(sub, name)]
+    })
   }
 
   $effect(() => {
-    api.listSessions().then((root) => {
-      if (root) {
-        availableFolders = extractFolders(root)
-      }
-    }).catch(() => {})
-  })
-
-  $effect(() => {
+    api.listSessions().then((root) => { if (root) folders = flatten(root) }).catch(() => {})
     x11Available().then((available) => { x11Offered = available }).catch(() => {})
+    untrack(() => void findSaved())
   })
 
-  async function save() {
-    if (!host.trim() || !username.trim()) {
-      error = t('session.hostRequired')
+  /** Which secrets the credential store already holds for this session. */
+  async function findSaved() {
+    if (!original) return
+    const { id, proxy_password_key } = original
+    const has = (key: string, field: 'password' | 'proxy_password') => credentialExists(key, field).catch(() => false)
+    passwordSaved = await has(id, 'password')
+    proxySaved = await has(proxy_password_key ?? id, 'proxy_password')
+    for (const jump of form.jumps) {
+      if (jump.password_key) jump.saved = await has(jump.password_key, 'password')
+    }
+  }
+
+  // A saved password belongs to the address it was entered for.
+  let addressChanged = $derived(!!original && !sameAddress(original, form))
+  let proxyChanged = $derived(
+    !!original &&
+      original.proxy_type !== 'none' &&
+      !sameAddress(
+        { host: original.proxy_host ?? '', port: original.proxy_port, username: original.proxy_user ?? '' },
+        { host: form.proxyHost, port: form.proxyPort, username: form.proxyUser },
+      ),
+  )
+  let routeConflict = $derived(form.proxyType !== 'none' && form.jumps.length > 0)
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault()
+    const issue = problem(form)
+    if (issue) {
+      error = t(issue.key, issue.params)
       return
     }
     saving = true
     error = ''
     try {
-      const sessionId = await api.createSession({
-        name: name.trim() || host.trim(),
-        host: host.trim(),
-        port,
-        username: username.trim(),
-        auth_type: authType,
-        private_key_path: authType === 'public_key' && keyPath ? keyPath : undefined,
-        folder_id: folderId ? folderId : undefined,
-        x11_forwarding: x11Offered && x11Forwarding,
-      })
-      if (authType === 'password' && password) {
-        await api.credentialSave(sessionId, 'password', password)
+      // What the form does not offer to keep stays as it was.
+      const planned = plan({ ...form, x11Forwarding: x11Offered ? form.x11Forwarding : (original?.x11_forwarding ?? false) }, original)
+      let id: string
+      if (original) {
+        id = original.id
+        await api.updateSession(planned.session as SessionInfo)
+      } else {
+        id = await api.createSession(planned.session)
       }
+      // From here on a retry edits this host rather than adding it again.
+      original = { ...(planned.session as SessionInfo), id }
+      for (const write of planned.secrets(id)) await api.credentialSave(write.id, write.field, write.value)
       onclose()
-    } catch (e) {
-      error = String(e)
+    } catch (reason) {
+      error = String(reason)
     } finally {
       saving = false
     }
   }
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') onclose()
-  }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
-
-<div class="overlay" onclick={onclose} onkeydown={(e) => { if (e.key === 'Escape') onclose() }} role="none">
-  <div class="dialog" onclick={(e: Event) => e.stopPropagation()} onkeydown={(e: KeyboardEvent) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="New session" tabindex={-1}>
+<div class="overlay" role="presentation">
+  <div
+    class="dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="session-dialog-title"
+    tabindex={-1}
+    onkeydown={(event) => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      onclose()
+    }}
+  >
     <div class="dialog-header">
-      <h2>{t('session.newSession')}</h2>
-      <button class="close-btn" onclick={onclose} aria-label={t('common.close')}>x</button>
-    </div>
-
-    {#if error}
-      <div class="error">{error}</div>
-    {/if}
-
-    <div class="form">
-      <label>
-        <span>{t('session.name')}</span>
-        <input type="text" bind:value={name} placeholder={t('session.name')} />
-      </label>
-
-      {#if availableFolders.length > 0}
-        <label>
-          <span>{t('session.folder')}</span>
-          <select bind:value={folderId}>
-            <option value="">{t('session.noFolder')}</option>
-            {#each availableFolders as f}
-              <option value={f.id}>{f.name}</option>
-            {/each}
-          </select>
-        </label>
-      {/if}
-
-      <div class="row">
-        <label class="host">
-          <span>{t('session.host')}</span>
-          <input type="text" bind:value={host} placeholder="192.168.1.1" />
-        </label>
-        <label class="port">
-          <span>{t('session.port')}</span>
-          <input type="number" bind:value={port} min={1} max={65535} />
-        </label>
-      </div>
-
-      <label>
-        <span>{t('session.username')}</span>
-        <input type="text" bind:value={username} placeholder={t('session.username')} />
-      </label>
-
-      <label>
-        <span>{t('session.authType')}</span>
-        <select bind:value={authType}>
-          <option value="password">{t('session.password')}</option>
-          <option value="public_key">{t('session.publicKey')}</option>
-          <option value="keyboard_interactive">{t('routes.keyboardInteractive')}</option>
-        </select>
-      </label>
-
-      {#if authType === 'password'}
-        <label>
-          <span>{t('session.password')}</span>
-          <input type="password" bind:value={password} placeholder={t('session.enterPassword')} />
-        </label>
-      {:else if authType === 'public_key'}
-        <label>
-          <span>{t('session.keyPath')}</span>
-          <input type="text" bind:value={keyPath} placeholder="~/.ssh/id_rsa" />
-        </label>
-      {:else}
-        <p class="hint">{t('routes.keyboardInteractiveHint')}</p>
-      {/if}
-
-      {#if x11Offered}
-        <label class="check">
-          <input type="checkbox" bind:checked={x11Forwarding} />
-          <span>{t('routes.x11Forwarding')}</span>
-        </label>
-      {/if}
-    </div>
-
-    <div class="dialog-footer">
-      <button class="btn-cancel" onclick={onclose}>{t('session.cancel')}</button>
-      <button class="btn-save" onclick={save} disabled={saving}>
-        {saving ? t('session.saving') : t('session.create')}
+      <h2 id="session-dialog-title">{title}</h2>
+      <button type="button" class="icon-button" onclick={onclose} aria-label={t('common.close')}>
+        <Icon name="close" />
       </button>
     </div>
+
+    <form class="session-fields" onsubmit={save} novalidate>
+      <div class="body">
+        <!-- svelte-ignore a11y_autofocus -->
+        <label>
+          <span>{t('session.name')}</span>
+          <input type="text" bind:value={form.name} data-autofocus autofocus />
+        </label>
+
+        {#if folders.length}
+          <label>
+            <span>{t('session.folder')}</span>
+            <select bind:value={form.folderId}>
+              <option value="">{t('session.noFolder')}</option>
+              {#each folders as folder (folder.id)}
+                <option value={folder.id}>{folder.name}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+
+        <div class="row">
+          <label>
+            <span>{t('session.host')}</span>
+            <input type="text" bind:value={form.host} placeholder="192.168.1.1" spellcheck="false" />
+          </label>
+          <label class="narrow">
+            <span>{t('session.port')}</span>
+            <input type="number" bind:value={form.port} min="1" max="65535" />
+          </label>
+        </div>
+
+        <label>
+          <span>{t('session.username')}</span>
+          <input type="text" bind:value={form.username} spellcheck="false" />
+        </label>
+
+        <label>
+          <span>{t('session.authType')}</span>
+          <select bind:value={form.authType}>
+            <option value="password">{t('session.password')}</option>
+            <option value="public_key">{t('session.publicKey')}</option>
+            <option value="keyboard_interactive">{t('routes.keyboardInteractive')}</option>
+            {#if form.authType === 'none'}<option value="none">{t('routes.auth_none')}</option>{/if}
+          </select>
+        </label>
+
+        {#if form.authType === 'password'}
+          <SecretField
+            label={t('session.password')}
+            removeLabel={t('sessionForm.removePassword')}
+            saved={passwordSaved}
+            bind:value={form.password}
+            bind:remove={form.removePassword}
+          />
+          {#if passwordSaved && addressChanged && original}
+            <p class="note warning" role="status">
+              <Icon name="alert" />
+              <span>{t('sessionForm.addressChanged', { address: `${original.username}@${original.host}:${original.port}` })}</span>
+            </p>
+          {/if}
+        {:else if form.authType === 'public_key'}
+          <label>
+            <span>{t('session.keyPath')}</span>
+            <input type="text" bind:value={form.keyPath} placeholder="~/.ssh/id_ed25519" spellcheck="false" />
+          </label>
+        {:else if form.authType === 'keyboard_interactive'}
+          <p class="note">{t('routes.keyboardInteractiveHint')}</p>
+        {/if}
+
+        {#if x11Offered}
+          <label class="check">
+            <input type="checkbox" bind:checked={form.x11Forwarding} />
+            <span>{t('routes.x11Forwarding')}</span>
+          </label>
+        {/if}
+
+        <h3>{t('sessionForm.proxy')}</h3>
+        <label>
+          <span>{t('sessionForm.proxyType')}</span>
+          <select bind:value={form.proxyType}>
+            <option value="none">{t('sessionForm.proxyNone')}</option>
+            <option value="http">{t('sessionForm.proxyHttp')}</option>
+            <option value="socks5">{t('sessionForm.proxySocks5')}</option>
+          </select>
+        </label>
+        {#if form.proxyType !== 'none'}
+          <div class="row">
+            <label>
+              <span>{t('sessionForm.proxyHost')}</span>
+              <input type="text" bind:value={form.proxyHost} spellcheck="false" />
+            </label>
+            <label class="narrow">
+              <span>{t('sessionForm.proxyPort')}</span>
+              <input type="number" bind:value={form.proxyPort} min="1" max="65535" />
+            </label>
+          </div>
+          <label>
+            <span>{t('sessionForm.proxyUser')}</span>
+            <input type="text" bind:value={form.proxyUser} autocomplete="off" spellcheck="false" />
+          </label>
+          {#if form.proxyUser.trim()}
+            <SecretField
+              label={t('sessionForm.proxyPassword')}
+              removeLabel={t('sessionForm.removeProxyPassword')}
+              saved={proxySaved}
+              bind:value={form.proxyPassword}
+              bind:remove={form.removeProxyPassword}
+            />
+            {#if proxySaved && proxyChanged}
+              <p class="note warning" role="status"><Icon name="alert" /><span>{t('sessionForm.proxyChanged')}</span></p>
+            {/if}
+          {/if}
+        {/if}
+
+        <h3>{t('sessionForm.jumps')}</h3>
+        <JumpHostList bind:jumps={form.jumps} original={loaded.jumps} />
+      </div>
+
+      {#if routeConflict}
+        <p class="alert" role="alert">{t('sessionForm.proxyAndJumps')}</p>
+      {:else if error}
+        <p class="alert" role="alert">{error}</p>
+      {/if}
+
+      <div class="dialog-footer">
+        {#if session}<p class="note">{t('sessionForm.nextConnect')}</p>{/if}
+        <button type="button" class="btn" onclick={onclose}>{t('session.cancel')}</button>
+        <button type="submit" class="btn primary" disabled={saving || routeConflict}>
+          {saving ? t('session.saving') : t(session ? 'sessionForm.save' : 'session.create')}
+        </button>
+      </div>
+    </form>
   </div>
 </div>
 
@@ -174,169 +261,86 @@
   .overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.6);
+    background: rgb(0 0 0 / 55%);
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: var(--space-4);
     z-index: 1000;
   }
 
   .dialog {
-    background: var(--bg-tertiary);
+    display: flex;
+    flex-direction: column;
+    width: 480px;
+    max-width: 100%;
+    max-height: 100%;
+    background: var(--bg-elevated);
     border: 1px solid var(--border-primary);
-    border-radius: 12px;
-    width: 420px;
-    max-width: 90vw;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+    border-radius: var(--radius-m);
+    box-shadow: var(--shadow-lg);
   }
 
   .dialog-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 16px 20px;
+    padding: var(--space-3) var(--space-4);
     border-bottom: 1px solid var(--border-primary);
   }
 
-  .dialog-header h2 {
+  h2,
+  h3 {
     margin: 0;
-    font-size: 16px;
-    color: var(--text-primary);
+    font-size: var(--font-size-l);
   }
 
-  .close-btn {
-    background: none;
-    border: none;
-    color: var(--text-secondary);
-    font-size: 16px;
-    cursor: pointer;
-    padding: 4px 8px;
-    border-radius: 4px;
+  h3 {
+    margin-top: var(--space-2);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border-primary);
+    font-size: var(--font-size-m);
   }
 
-  .close-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
+  form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
   }
 
-  .error {
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--space-4);
+  }
+
+  .body > :global(*) {
+    flex: none;
+  }
+
+  .alert {
+    margin: 0;
+    padding: var(--space-2) var(--space-4);
     background: var(--error-bg);
     color: var(--error);
-    padding: 8px 20px;
-    font-size: 13px;
-  }
-
-  .form {
-    padding: 16px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  label {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  label span {
-    font-size: 12px;
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
-
-  input,
-  select {
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-primary);
-    border-radius: 6px;
-    padding: 8px 12px;
-    color: var(--text-primary);
-    font-size: 13px;
-    font-family: inherit;
-    outline: none;
-    transition: border-color 0.2s;
-  }
-
-  .check {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .hint {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  input:focus-visible,
-  select:focus-visible,
-  button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-
-  input:focus,
-  select:focus {
-    border-color: var(--border-active);
-  }
-
-  .row {
-    display: flex;
-    gap: 12px;
-  }
-
-  .host {
-    flex: 1;
-  }
-
-  .port {
-    width: 100px;
+    font-size: var(--font-size-s);
+    overflow-wrap: anywhere;
   }
 
   .dialog-footer {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: flex-end;
-    gap: 8px;
-    padding: 16px 20px;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
     border-top: 1px solid var(--border-primary);
   }
 
-  .btn-cancel {
-    background: transparent;
-    border: 1px solid var(--border-primary);
-    color: var(--text-secondary);
-    padding: 8px 16px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 13px;
-  }
-
-  .btn-cancel:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  .btn-save {
-    background: var(--accent);
-    border: none;
-    color: #fff;
-    padding: 8px 16px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 13px;
-  }
-
-  .btn-save:hover {
-    background: var(--accent-hover);
-  }
-
-  .btn-save:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
+  .dialog-footer .note {
+    flex: 1;
   }
 </style>

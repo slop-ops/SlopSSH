@@ -6,6 +6,7 @@
   import * as files from '$lib/api/files'
   import { decide } from '$lib/files/conflicts'
   import { toBase64, type PaneDrag } from '$lib/files/drag'
+  import Icon from '../common/Icon.svelte'
   import { getBuffer, openBuffer } from '$lib/stores/editors.svelte'
   import { showToast } from '$lib/stores/toast.svelte'
   import { onCommitted, startTransferStore } from '$lib/stores/transfers.svelte'
@@ -153,10 +154,10 @@
   <div class="browser-top-bar">
     <div class="view-toggle-group">
       <button type="button" class="toggle-btn" class:active={isDualPane} aria-pressed={isDualPane} onclick={() => (isDualPane = true)}>
-        <span class="btn-icon">&#x25A4;</span> {t('fileOps.dualPane')}
+        <Icon name="split-v" size={12} /> {t('fileOps.dualPane')}
       </button>
       <button type="button" class="toggle-btn" class:active={!isDualPane} aria-pressed={!isDualPane} onclick={() => (isDualPane = false)}>
-        <span class="btn-icon">&#x25A1;</span> {t('fileOps.remoteOnly')}
+        <Icon name="split-none" size={12} /> {t('fileOps.remoteOnly')}
       </button>
     </div>
 
@@ -168,10 +169,10 @@
       {/if}
       {#if isDualPane}
         <button type="button" class="transfer-btn upload-btn" onclick={() => quick('upload')}>
-          <span>&#x2190; {t('fileOps.upload')}</span>
+          <Icon name="arrow-left" size={12} />{t('fileOps.upload')}
         </button>
         <button type="button" class="transfer-btn download-btn" onclick={() => quick('download')}>
-          <span>{t('fileOps.download')} &#x2192;</span>
+          {t('fileOps.download')}<Icon name="arrow-right" size={12} />
         </button>
       {/if}
     </div>
@@ -276,11 +277,6 @@
   .toggle-btn.active {
     background: var(--accent-solid);
     color: var(--on-accent);
-  }
-
-  .btn-icon {
-    font-size: 12px;
-    line-height: 1;
   }
 
   .spacer {

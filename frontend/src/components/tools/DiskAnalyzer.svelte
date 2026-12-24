@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
   import { onDestroy, untrack } from 'svelte'
   import { analyzeRemoteDirectory, toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
@@ -116,7 +117,7 @@
         class:active={activeTab === 'partitions'}
         onclick={() => (activeTab = 'partitions')}
       >
-        <span>💾 Partitions ({partitions.length})</span>
+        <span><Icon name="drive" size={12} /> Partitions ({partitions.length})</span>
       </button>
       <button
         type="button"
@@ -127,7 +128,7 @@
           if (folderUsage.length === 0) analyzeFolder(selectedPath)
         }}
       >
-        <span>📁 Folder Drilldown</span>
+        <span><Icon name="folder" size={12} /> Folder Drilldown</span>
       </button>
     </div>
 
@@ -140,7 +141,7 @@
           disabled={selectedPath === '/' || loadingFolders}
           title="Go Up"
         >
-          ⬆ Up
+          <Icon name="arrow-up" size={12} /> Up
         </button>
         <input
           type="text"
@@ -178,15 +179,16 @@
       onclick={() => (activeTab === 'partitions' ? partitionData.load() : analyzeFolder(selectedPath))}
       disabled={partitionData.loading || loadingFolders}
       title="Refresh"
+      aria-label="Refresh"
     >
-      ↻
+      <Icon name="refresh" size={12} />
     </button>
   </div>
 
   {#if error}
     <div class="error-banner">
-      <span>⚠️ {error}</span>
-      <button class="dismiss-btn" onclick={dismissError} aria-label={t('remoteTools.dismiss')}>✕</button>
+      <span><Icon name="alert" size={12} /> {error}</span>
+      <button class="dismiss-btn" onclick={dismissError} aria-label={t('remoteTools.dismiss')}><Icon name="close" size={12} /></button>
     </div>
   {/if}
 
@@ -216,7 +218,7 @@
           {#each filteredPartitions as p, index (index)}
             <tr>
               <td class="mount-cell">
-                <span class="mount-icon">💾</span>
+                <span class="mount-icon"><Icon name="drive" size={12} /></span>
                 <strong>{p.mount}</strong>
               </td>
               <td class="fs-cell text-muted mono">{p.filesystem}</td>
@@ -258,7 +260,7 @@
       <div class="drilldown-header">
         <span class="drilldown-title">Folder: <code>{selectedPath}</code></span>
         {#if loadingFolders}
-          <span class="loading-tag">⏳ {t('remoteTools.scanning')}</span>
+          <span class="loading-tag"><Icon name="loader" size={12} /> {t('remoteTools.scanning')}</span>
         {/if}
       </div>
 
@@ -281,7 +283,7 @@
             >
               <td class="mono size-col font-bold">{formatKib(f.size)}</td>
               <td class="folder-col">
-                <span class="folder-icon">{f.path === selectedPath ? '📂' : '📁'}</span>
+                <span class="folder-icon"><Icon name={f.path === selectedPath ? 'folder-open' : 'folder'} size={12} /></span>
                 <span class="folder-path mono">{f.path}</span>
               </td>
               <td class="bar-col">

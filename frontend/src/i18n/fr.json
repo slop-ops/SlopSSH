@@ -146,16 +146,12 @@
     "scrollback": "Lignes d'historique",
     "copyOnSelect": "Copier à la sélection",
     "showHidden": "Afficher les fichiers cachés",
-    "confirmDelete": "Confirmer avant de supprimer",
-    "confirmOverwrite": "Confirmer avant d'écraser",
-    "defaultEditor": "Éditeur par défaut",
     "parallelTransfers": "Transferts parallèles",
     "timeout": "Délai de connexion (secondes)",
     "keepAlive": "Intervalle keep-alive (secondes)",
     "save": "Enregistrer",
     "close": "Fermer",
-    "saved": "Paramètres enregistrés",
-    "editorHint": "Laissez vide pour la détection automatique. Entrez le nom de la commande ou le chemin complet."
+    "saved": "Paramètres enregistrés"
   },
   "common": {
     "ok": "OK",

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
   import { tick } from 'svelte'
   import Modal from './Modal.svelte'
   import { closeBuffer, getBuffer, isDirty, load, save } from '$lib/stores/editors.svelte'
@@ -55,7 +56,7 @@
     <header>
       <span class="path" title={buffer.path}>{buffer.path}</span>
       {#if buffer.document?.linkTarget}
-        <span class="note">→ {buffer.document.linkTarget}</span>
+        <span class="note"><Icon name="arrow-right" size={12} /> {buffer.document.linkTarget}</span>
       {/if}
       {#if buffer.document}
         <span class="note">

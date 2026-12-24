@@ -45,7 +45,8 @@
   color-scheme: dark;
 }
 
-:root[data-theme='light'] {
+:root[data-theme='light'],
+:root[data-theme='github-light'] {
   color-scheme: light;
 }
 

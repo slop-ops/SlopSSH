@@ -146,16 +146,12 @@
     "scrollback": "Verlaufszeilen",
     "copyOnSelect": "Bei Auswahl kopieren",
     "showHidden": "Versteckte Dateien anzeigen",
-    "confirmDelete": "Vor dem Löschen bestätigen",
-    "confirmOverwrite": "Vor dem Überschreiben bestätigen",
-    "defaultEditor": "Standard-Editor",
     "parallelTransfers": "Parallele Übertragungen",
     "timeout": "Verbindungs-Timeout (Sekunden)",
     "keepAlive": "Keep-Alive-Intervall (Sekunden)",
     "save": "Speichern",
     "close": "Schließen",
-    "saved": "Einstellungen gespeichert",
-    "editorHint": "Leer lassen für automatische Erkennung. Befehlsname oder vollständigen Pfad eingeben."
+    "saved": "Einstellungen gespeichert"
   },
   "common": {
     "ok": "OK",

@@ -5,7 +5,10 @@
   import { t } from '$lib/utils/i18n'
   import type { SessionFolder } from '$lib/types'
 
-  const attempts = $derived(pendingAttempts())
+  /** `covered` are the hosts whose pane or status bar already offers Cancel. */
+  let { covered }: { covered: ReadonlySet<string> } = $props()
+
+  const attempts = $derived(pendingAttempts().filter((attempt) => !covered.has(attempt.sessionId)))
   let names = $state<Record<string, string>>({})
 
   function collect(folder: SessionFolder, found: Record<string, string>) {

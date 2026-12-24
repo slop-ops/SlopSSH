@@ -4,6 +4,7 @@ pub mod folder;
 pub mod import;
 pub mod info;
 pub mod portable;
+pub mod secrets;
 pub mod store;
 
 use serde::{Deserialize, Serialize};

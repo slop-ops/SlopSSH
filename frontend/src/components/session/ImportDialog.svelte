@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
   import {
     exportSessions,
     importApply,
@@ -107,7 +108,7 @@
 >
   <header>
     <h2 id="import-title">{t('routes.importExport')}</h2>
-    <button class="close" onclick={onClose} aria-label={t('common.close')}>&times;</button>
+    <button class="close" onclick={onClose} aria-label={t('common.close')}><Icon name="close" size={14} /></button>
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}

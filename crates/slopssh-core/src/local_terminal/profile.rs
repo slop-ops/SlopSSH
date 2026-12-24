@@ -171,7 +171,10 @@ mod tests {
             command.get_env("TERM").map(ToOwned::to_owned)
         };
         // Whatever this process inherited, including nothing.
-        assert_eq!(term(&ShellProfile::default()), Some("xterm-256color".into()));
+        assert_eq!(
+            term(&ShellProfile::default()),
+            Some("xterm-256color".into())
+        );
 
         let overridden = ShellProfile {
             environment: BTreeMap::from([("TERM".into(), "vt100".into())]),

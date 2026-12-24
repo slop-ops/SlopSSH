@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey, KeypairData};
-use russh::server::{self, Auth, Msg, Response, Session};
-use russh::{Channel, MethodKind, MethodSet};
+use russh::server::{self, Auth, ChannelOpenHandle, Msg, Response, Session, VerifiedPublicKey};
+use russh::{Channel, ChannelOpenFailure, MethodKind, MethodSet};
 use slopssh_core::session::{AuthType, info::SessionInfo};
 use slopssh_core::ssh::auth::{AuthChallenge, AuthMethod, AuthPrompt, ChallengeKind};
 use slopssh_core::ssh::connection::{
@@ -42,6 +42,8 @@ struct Script {
     /// The accepted public key.
     key: Option<russh::keys::PublicKey>,
     rounds: Vec<Round>,
+    /// The right password is only the first factor; the rounds follow.
+    password_is_partial: bool,
     host_key_seed: u8,
 }
 
@@ -97,6 +99,14 @@ impl server::Handler for Connection {
 
     async fn auth_password(&mut self, _: &str, password: &str) -> Result<Auth, Self::Error> {
         self.counters.passwords.fetch_add(1, Ordering::SeqCst);
+        if self.script.password == Some(password) && self.script.password_is_partial {
+            let mut next = MethodSet::empty();
+            next.push(MethodKind::KeyboardInteractive);
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some(next),
+                partial_success: true,
+            });
+        }
         Ok(if self.script.password == Some(password) {
             Auth::Accept
         } else {
@@ -107,8 +117,9 @@ impl server::Handler for Connection {
     async fn auth_publickey(
         &mut self,
         _: &str,
-        key: &russh::keys::PublicKey,
+        offered: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        let key = offered.public_key;
         self.counters.keys.fetch_add(1, Ordering::SeqCst);
         if self.script.key.as_ref().map(|k| k.key_data()) != Some(key.key_data()) {
             return Ok(reject(&self.script));
@@ -157,9 +168,11 @@ impl server::Handler for Connection {
     async fn channel_open_session(
         &mut self,
         _: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _: &mut Session,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
     }
 
     async fn channel_open_direct_tcpip(
@@ -169,15 +182,18 @@ impl server::Handler for Connection {
         port: u32,
         _: &str,
         _: u32,
+        reply: ChannelOpenHandle,
         _: &mut Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         let Ok(mut target) = TcpStream::connect((host, port as u16)).await else {
-            return Ok(false);
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
         };
+        reply.accept().await;
         self.relays.push(tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut target).await;
         }));
-        Ok(true)
+        Ok(())
     }
 
     async fn tcpip_forward(
@@ -256,13 +272,12 @@ impl Server {
     async fn on(port: u16, script: Script) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let config = Arc::new(server::Config {
-            keys: vec![host_key(script.host_key_seed + 1)],
-            methods: methods(&script),
-            auth_rejection_time: Duration::ZERO,
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![host_key(script.host_key_seed + 1)];
+        config.methods = methods(&script);
+        config.auth_rejection_time = Duration::ZERO;
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        let config = Arc::new(config);
         let script = Arc::new(script);
         let counters = Arc::<Counters>::default();
         let sockets = Arc::<Mutex<Vec<std::net::TcpStream>>>::default();
@@ -573,6 +588,34 @@ async fn password_tries_are_bounded_and_nothing_is_resent_by_itself() {
         .unwrap_err();
     assert!(matches!(error, SshError::AuthFailed(_)), "{error}");
     assert_eq!(server.counters.passwords.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_password_accepted_in_part_continues_with_the_challenge() {
+    let server = Server::start(Script {
+        password: Some("secret"),
+        password_is_partial: true,
+        ..challenge_server()
+    })
+    .await;
+    let user = User::answering(&[&["fixture", "secret"], &["123456"]]);
+    let mut manager = SessionManager::new();
+    connect(
+        &mut manager,
+        session(server.port),
+        password("secret"),
+        user.options(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.counters.passwords.load(Ordering::SeqCst), 1);
+    let asked = user.asked();
+    assert_eq!(asked.len(), 2);
+    assert!(
+        asked
+            .iter()
+            .all(|c| c.kind == ChallengeKind::KeyboardInteractive && !c.retry)
+    );
 }
 
 #[tokio::test]

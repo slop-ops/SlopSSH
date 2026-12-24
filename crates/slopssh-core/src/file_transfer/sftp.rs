@@ -12,7 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as SftpError;
-use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode};
+use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, SftpHandle, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -239,7 +239,7 @@ type PendingRead = (u64, JoinHandle<Result<Option<Vec<u8>>>>);
 
 struct RemoteReader {
     remote: Remote,
-    handle: String,
+    handle: SftpHandle,
     next_offset: u64,
     size_hint: u64,
     pending: VecDeque<PendingRead>,
@@ -248,9 +248,14 @@ struct RemoteReader {
 
 impl Remote {
     /// Reads at an offset; `None` means end of file.
-    async fn read_at(&self, handle: &str, offset: u64, len: usize) -> Result<Option<Vec<u8>>> {
+    async fn read_at(
+        &self,
+        handle: &SftpHandle,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>> {
         let request = async {
-            match self.session.read(handle, offset, len as u32).await {
+            match self.session.read(handle.clone(), offset, len as u32).await {
                 Ok(data) => Ok(Some(data.data)),
                 Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => Ok(None),
                 Err(error) => Err(error),
@@ -260,7 +265,7 @@ impl Remote {
     }
 
     /// Closes a handle that is no longer needed, without blocking the caller.
-    fn discard_handle(&self, handle: String) {
+    fn discard_handle(&self, handle: SftpHandle) {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let session = self.session.clone();
             runtime.spawn(async move {
@@ -327,7 +332,7 @@ impl Drop for RemoteReader {
 
 struct RemoteWriter {
     remote: Remote,
-    handle: Option<String>,
+    handle: Option<SftpHandle>,
     offset: u64,
     pending: VecDeque<JoinHandle<Result<()>>>,
 }
@@ -374,7 +379,7 @@ impl ChunkWriter for RemoteWriter {
         };
         if self.remote.fsync {
             self.remote
-                .call(self.remote.session.fsync(handle.as_str()))
+                .call(self.remote.session.fsync(handle.clone()))
                 .await
                 .map_err(|error| error.context("Sync failed"))?;
         }

@@ -8,6 +8,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use russh::client::Msg;
@@ -34,6 +35,8 @@ pub struct X11Display {
     cookie: Option<Vec<u8>>,
     /// What the SSH server is told the cookie is.
     proxy_cookie: [u8; 16],
+    /// Set once a shell has asked the server to forward X11.
+    requested: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for X11Display {
@@ -87,6 +90,7 @@ impl X11Display {
             socket_path,
             cookie: None,
             proxy_cookie: *uuid::Uuid::new_v4().as_bytes(),
+            requested: Arc::default(),
         })
     }
 
@@ -96,6 +100,14 @@ impl X11Display {
     }
 
     /// The cookie to announce to the SSH server, in hex.
+    pub(crate) fn mark_requested(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
     pub(crate) fn request_cookie(&self) -> String {
         self.proxy_cookie
             .iter()

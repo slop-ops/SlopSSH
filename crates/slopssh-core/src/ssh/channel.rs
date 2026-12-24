@@ -12,8 +12,8 @@ use tokio::sync::{mpsc, watch};
 use super::connection::{ClientHandler, SshError};
 use crate::terminal::{ExitReason, Input, LATENCY, TerminalControl, TerminalExit, input_queue};
 
-/// Output kept while the frontend is behind. russh replenishes the SSH window on
-/// receipt, so once this is full the whole connection waits for the frontend.
+/// Output kept while the frontend is behind. Once this is full the channel is no
+/// longer read, so its SSH window closes and only this shell waits.
 const BACKLOG_LIMIT: usize = 8 * 1024 * 1024;
 
 #[cfg(unix)]
@@ -110,6 +110,8 @@ async fn request_shell(
 
     #[cfg(unix)]
     if let Some(display) = x11 {
+        // Before the request, so that no channel it causes can arrive first.
+        display.mark_requested();
         channel
             .request_x11(
                 false,

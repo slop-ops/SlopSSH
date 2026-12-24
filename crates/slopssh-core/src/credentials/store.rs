@@ -199,6 +199,21 @@ impl CredentialBackend for RuntimeBackend {
     }
 }
 
+/// Makes the operating system's credential store the default one.
+fn use_native_store() -> keyring_core::Result<()> {
+    #[cfg(target_os = "linux")]
+    let store = linux_keyutils_keyring_store::Store::new()?;
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new()?;
+    #[cfg(target_os = "windows")]
+    let store = windows_native_keyring_store::Store::new()?;
+    #[cfg(target_os = "freebsd")]
+    let store = dbus_secret_service_keyring_store::Store::new()?;
+
+    keyring_core::set_default_store(store);
+    Ok(())
+}
+
 /// High-level credential store that delegates to a [`CredentialBackend`].
 pub struct CredentialStore {
     backend: Box<dyn CredentialBackend>,
@@ -222,7 +237,7 @@ impl CredentialStore {
     /// Creates a store backed by the OS keyring, falling back to in-memory
     /// storage if the keyring is unavailable.
     pub fn new_keyring_with_fallback() -> Self {
-        if keyring::use_native_store(false).is_ok() {
+        if use_native_store().is_ok() {
             tracing::info!("Using OS keyring for credential storage");
             Self::new_keyring()
         } else {

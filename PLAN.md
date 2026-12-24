@@ -2,7 +2,7 @@
 
 **Starting point** — 0.5.2, commit cb355c9. The [review](PRODUCTION_REVIEW.md) explains the defects and the [previous checklist](docs/previous-fix-plan.md) records earlier work. Its completion labels are historical.
 
-**Status, 25 December 2026** — The implementation work of S0–S11 is done and tested on one Linux machine. 0.6.0 is the beta for live testers. **It is not a stable release:** nothing has been tried on Windows, nothing is signed and nobody outside the project has used it. See [status](#status).
+**Status, 25 December 2026** — The implementation work of S0–S11 is done and tested on one Linux machine. 0.6.0 goes to live testers as a normal release. **It is not the 1.0 this plan describes:** nothing has been tried on Windows, nothing is signed and nobody outside the project has used it. See [status](#status).
 
 **Release promise** — A Windows or Linux user can open a native shell, verify an SSH server, split panes, switch by keyboard, transfer and edit files, investigate a problem and recover from a disconnect without sending input to the wrong host or damaging an existing file.
 
@@ -54,9 +54,9 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 
 ### What only the owner can do
 
-1. Push the branch and let the workflows run (S0.3, S11.2). In GitHub, enable private vulnerability reporting and add reviewers to the `stable-release` environment.
+1. Push the branch and let the workflows run (S0.3, S11.2). In GitHub, enable private vulnerability reporting.
 2. Run the [Windows checks](docs/windows-launch-verification.md) on Windows 11 (S0.5, S2) and the install, upgrade and removal tests on clean machines (S11.4).
-3. For a stable release, obtain a code-signing certificate and a release key and store them as described in [releasing](docs/releasing.md) (S11.3). The beta is unsigned by choice.
+3. For a stable release, obtain a code-signing certificate and a release key and store them as described in [releasing](docs/releasing.md) (S11.3). 0.6 is unsigned by choice.
 4. Find five people for the three tasks in S6.1 and a pilot group for [S12](docs/pilot/README.md).
 
 ### Native smoke checklist for S0–S2
@@ -204,11 +204,11 @@ A checked ticket is implemented and has evidence on Linux. An unchecked one says
 **Performance and release engineering · review 7, 13, 15–16**
 
 - [x] S11.1 Repeat S0 against release builds. Profile IPC copies, renderer fallback, event-loop stalls, session locks and idle polling. Optimize only measured bottlenecks. Run an eight-hour soak with ten shells, repeated transfers and reconnects.
-  - One hour of load passed. The owner dropped the eight-hour run on 25 December 2026 in favour of feedback from beta testers. Two budgets are missed: Ctrl+C over SSH and memory kept after the first ten tabs.
+  - One hour of load passed. The owner dropped the eight-hour run on 25 December 2026 in favour of feedback from live testers. Two budgets are missed: Ctrl+C over SSH and memory kept after the first ten tabs.
 - [ ] S11.2 Verify version equality across tag, Cargo, Tauri, npm and package metadata. Build from a clean checkout with locked dependencies. Check advisories, licenses, release permissions and dependency inventory. Require DEB, AppImage, Arch, NSIS and MSI packages and fail on missing, stale or duplicate artifacts.
   - **Open:** The checks and package workflows exist and the checks pass locally. The five packages have not been built by CI.
 - [ ] S11.3 Sign Windows binaries and installers, publish signed checksums for every package and independently verify downloads. Separate release channels. Keep updates notification-only until signature, platform, version, interrupted download and rejection tests pass. Never execute an unverified download.
-  - **Not for the beta:** Signing, checksums, verification and promotion are scripted and tested with throwaway keys. There is no certificate or release key. The updater only notifies.
+  - **Not planned for 0.6:** Signing, checksums and verification are scripted and tested with throwaway keys. There is no certificate or release key. The updater only notifies.
 - [ ] S11.4 On fresh VMs test install, first start, upgrade from 0.5.2, profile backup, uninstall, reinstall and rollback. Validate file associations, tray exit, fonts, clipboard, keyboard and no extra console. Publish setup, shortcuts, limitations, recovery and private issue-reporting instructions.
   - **Open:** The instructions are published. A rollback to 0.5.2 worked with a build from source. No package has been installed on a clean machine.
 
@@ -239,7 +239,7 @@ Use the same font, geometry, scrollback, shell, hardware and server for comparis
 - [ ] S12.2 Require zero unresolved P0 or P1 defects in enabled paths, successful S11 evidence, no unexplained crashes in the soak, completed recovery rehearsal and documented lower-priority defects. Restart affected tests after every candidate change.
   - **Open:** Waits for S11 and the pilot.
 - [ ] S12.3 Promote the tested artifact hashes without rebuilding. Publish compatibility, checksums, release notes, known issues and rollback instructions. Verify public downloads independently. Assign a release owner for the first 48 hours and review again after one week.
-  - **Open:** The promotion workflow publishes the tested files without rebuilding. It has never run.
+  - **Open:** Tags now publish directly, and the promotion workflow was removed.
 - [ ] S12.4 On trust failure, data loss, wrong-host input, signature mismatch or repeated startup failure, stop promotion immediately. Withdraw affected update metadata, notify users, preserve redacted evidence and point to the last verified compatible build. Restore pre-upgrade backups before downgrading an incompatible schema. If no safe build exists, suspend distribution until a fixed candidate passes the affected gates.
   - **Open:** The incident runbook is written. It has not been rehearsed.
 

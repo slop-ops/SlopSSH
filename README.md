@@ -2,7 +2,7 @@
 
 A desktop SSH client for Windows and Linux built with Rust, Tauri 2, Svelte 5 and xterm.js. The goal is to switch between local shells, SSH panes, remote files and diagnostics without losing your keyboard focus or your place on the server.
 
-**0.6 is a beta.** [Packages](https://github.com/slop-ops/SlopSSH/releases) exist for Windows, Arch Linux, Debian and Ubuntu, and as an AppImage. They are not signed. The app has been tested on one Linux machine ([results](docs/baselines/linux-candidate/README.md)), not yet on Windows. Keep backups and [report problems](https://github.com/slop-ops/SlopSSH/issues/new/choose).
+[Packages](https://github.com/slop-ops/SlopSSH/releases) exist for Windows, Arch Linux, Debian and Ubuntu, and as an AppImage. They are not signed. The app has been tested on one Linux machine ([results](docs/baselines/linux-candidate/README.md)), not yet on Windows. Keep backups and [report problems](https://github.com/slop-ops/SlopSSH/issues/new/choose).
 
 ## What you can evaluate
 
@@ -25,7 +25,7 @@ These describe implementation coverage. A successful build alone does not establ
 - [Known limitations](docs/limitations.md) and [supported features](docs/supported-features.md)
 - [Data, backup, recovery and rollback](docs/recovery.md)
 - [Security policy and private reporting](SECURITY.md)
-- [Pilot material](docs/pilot/README.md) (for the beta)
+- [Pilot material](docs/pilot/README.md) (for user tests)
 
 The [production review](PRODUCTION_REVIEW.md) and [sprint plan](PLAN.md) describe the path to 1.0 and what is still open.
 

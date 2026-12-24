@@ -1,6 +1,6 @@
 # Arch Linux and AUR packaging
 
-CI builds an x86_64 Arch package from the checked-out source in an Arch Linux container. The job installs the package in that container and checks the desktop entry and shared libraries. Pull requests and pushes to main upload it as the `arch-artifacts` workflow artifact. A tagged build includes it in the draft GitHub release alongside the Debian, AppImage, MSI, and NSIS packages.
+CI builds an x86_64 Arch package from the checked-out source in an Arch Linux container. The job installs the package in that container and checks the desktop entry and shared libraries. Pull requests and pushes to main upload it as the `arch-artifacts` workflow artifact. A tagged build includes it in the GitHub release alongside the Debian, AppImage, MSI, and NSIS packages.
 
 ## Install the GitHub release package
 
@@ -50,4 +50,4 @@ Use `slopssh` for the source build once you have confirmed the name is available
 
 For a new upstream version, repeat the archive, checksum, metadata, and test steps. For a packaging-only update, keep `pkgver` and increment `pkgrel` in the AUR recipe before regenerating `.SRCINFO`. See the [Arch packaging guidelines](https://wiki.archlinux.org/title/Arch_package_guidelines).
 
-The GitHub workflow builds the Arch package and attaches it to the draft release. AUR publication uses the separate AUR Git repository and remains a maintainer step.
+The GitHub workflow builds the Arch package and attaches it to the release. AUR publication uses the separate AUR Git repository and remains a maintainer step.

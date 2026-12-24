@@ -1,6 +1,6 @@
 # Setup
 
-0.6 is a beta. GitHub builds the packages below; only the Arch package is also
+GitHub builds the packages below; only the Arch package is also
 installed there, to check that every library it needs is present. Back up
 first if you already run 0.5.2: see [recovery and rollback](recovery.md).
 

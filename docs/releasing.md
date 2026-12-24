@@ -1,19 +1,22 @@
 # Releasing
 
-Tags `vX.Y.Z` run `.github/workflows/release.yml`, which creates a **draft**
-prerelease. Nothing is published as stable by a build.
+A tag `vX.Y.Z` runs `.github/workflows/release.yml`. When every test passes and all
+packages are built, it **publishes** the release, and the app tells users of older
+versions about it.
 
 ## Before tagging
 
 `python3 scripts/check-versions.py vX.Y.Z` compares the tag with Cargo,
 `Cargo.lock`, `tauri.conf.json`, `package.json`, `package-lock.json` and the Arch
-recipe. CI runs it too.
+recipe. CI runs it too. CI also builds every package on each push to `main`, so
+check that it passed first. Every release needs a new plain number: Windows
+installers accept no suffix such as `-beta`.
 
-## What a draft contains
+## What a release contains
 
 The DEB, AppImage, Arch, NSIS and MSI packages, `dependency-inventory.json`,
-`SHA256SUMS` and, when signing is configured, `SHA256SUMS.asc`. A draft without
-both signatures is titled **beta**.
+`SHA256SUMS` and, when signing is configured, `SHA256SUMS.asc`. The notes are the
+section of that version in `CHANGELOG.md`.
 
 ## Signing
 
@@ -31,30 +34,6 @@ Signing steps run only when the matching secret exists. The project ships no key
 Certificates that live only in a hardware token or cloud HSM cannot be exported
 as `.pfx` and need a different signing step.
 
-## Publishing a beta
-
-Unsigned builds are titled **beta** and stay drafts, visible to maintainers only.
-Install the packages from the draft, then edit the release in GitHub, keep
-**Set as a pre-release** ticked and publish it. Do not tick **latest**: the app
-announces only the latest stable release, so users of 0.5.2 are not told about a
-beta, and beta testers are not told about the next one.
-
-Every release needs a new number, also after a beta: 0.6.0, then 0.6.1. Windows
-installers accept no `-beta` suffix, and the same number twice looks like no
-update.
-
-CI builds all packages on every push to `main`, so check that it passed before
-tagging. The notes of a release are its section in `CHANGELOG.md`.
-
-## Promoting
-
-After testing the draft, run the **Promote release** workflow with its tag. It
-publishes those same files as stable only if the advisory checks pass, both
-installers carry a valid Authenticode signature, the GPG signature and checksums
-verify and the package set is complete. Add required reviewers to the
-`stable-release` environment to control who can promote. Editing a draft by hand
-in GitHub bypasses these checks.
-
 ## Verifying a download
 
 Put every file of the release in one folder, get the public key from a source you
@@ -70,8 +49,8 @@ To check a single package, use `gpg --verify SHA256SUMS.asc SHA256SUMS` and then
 ## Dependencies
 
 `cargo deny --all-features check` reads `deny.toml`. Licences, bans and sources
-run on every build. Advisories run in `audit.yml`, which does not stop test
-builds but does stop promotion. To accept an advisory, add it to
+run on every build. Advisories run in `audit.yml`, every week and on `main`;
+they do not stop a release. To accept an advisory, add it to
 `advisories.ignore` with a reason.
 
 The app only tells users that a newer version exists. It downloads nothing.

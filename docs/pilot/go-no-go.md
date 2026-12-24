@@ -24,6 +24,6 @@ Known limitations published: ______
 **Decision (go / no-go):** ______
 Reason:
 
-After a go: promote the tested files without rebuilding, verify the public
+After a go: publish the release, verify the public
 downloads against the hashes, watch for 48 hours (owner: ______) and review
 again after one week (date: ______).

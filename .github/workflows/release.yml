@@ -86,18 +86,11 @@ jobs:
           if [[ -f check/SHA256SUMS.asc ]]; then key=(--public-key "$RUNNER_TEMP/release-key.asc"); fi
           python3 scripts/verify-release.py check --version "${GITHUB_REF_NAME#v}" "${key[@]}"
 
-      - name: Label the release
-        id: label
+      - name: Write the release notes
         env:
           WINDOWS_SIGNED: ${{ needs.packages.outputs.windows-signed }}
         run: |
-          if [[ $WINDOWS_SIGNED == true && -f metadata/SHA256SUMS.asc ]]; then
-            echo "title=SlopSSH $GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-          else
-            echo "title=SlopSSH $GITHUB_REF_NAME beta" >> "$GITHUB_OUTPUT"
-            cat > notes.md <<'NOTES'
-          **Beta for testing.** The packages are not signed, so Windows SmartScreen warns before it runs an installer.
-
+          cat > notes.md <<'NOTES'
           | System | File |
           |---|---|
           | Windows 11 | `x64-setup.exe`, or the `.msi` |
@@ -105,19 +98,18 @@ jobs:
           | Ubuntu 24.04 or newer, Debian 13 | `.deb`, install with `sudo apt install ./FILE` |
           | Other Linux | `.AppImage` |
 
-          Back up your profile first if you already use SlopSSH: see `docs/recovery.md`.
-
           NOTES
+          if [[ $WINDOWS_SIGNED != true ]]; then
+            printf '%s\n\n' 'The packages are not signed. Windows SmartScreen warns first: choose **More info**, then **Run anyway**.' >> notes.md
           fi
+          printf '%s\n\n' "Upgrading? [Back up your profile first](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/recovery.md)." >> notes.md
           python3 scripts/release-notes.py "${GITHUB_REF_NAME#v}" >> notes.md
 
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
-          name: ${{ steps.label.outputs.title }}
+          name: SlopSSH ${{ github.ref_name }}
           body_path: notes.md
-          draft: true
-          prerelease: true
           fail_on_unmatched_files: true
           files: |
             artifacts/linux-artifacts/**/*.deb

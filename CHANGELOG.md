@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ## [0.6.0] - 2026-12-25
-A beta. It has been used on one Linux machine only; Windows and the installers are new ground.
+Tested on one Linux machine. Windows and the installed packages have had little use so far, so please report problems.
 
 ### Added
 - Split panes: nested, movable, zoomable, with local and remote shells side by side, restored after a restart. Remote panes come back offline and connect on request.
@@ -21,7 +21,7 @@ A beta. It has been used on one Linux machine only; Windows and the installers a
 - Log viewer that pages through large files, follows rotation and searches; process, port, disk and load panels that say what is missing.
 - Plugin preview with consent, limits and safe mode, left out of default builds.
 - Backups of saved hosts, settings and snippets, with automatic recovery of a damaged file.
-- Arch Linux packages, signed checksums, promotion of tested files and an advisory check in the release workflows.
+- Arch Linux packages, checksums and an advisory check in the release workflows.
 
 ### Changed
 - Terminals, files and tools of a host share one connection.
@@ -30,7 +30,7 @@ A beta. It has been used on one Linux machine only; Windows and the installers a
 - AES-GCM is preferred where the processor supports it. SFTP moved 1 GiB faster than the `sftp` command in both directions on loopback.
 - The default is four parallel transfers per host.
 - Updates are announced only. The app no longer downloads or runs an installer.
-- Release tags create draft prereleases after validating the full package set.
+- A release is published only after every test passes and the full package set is checked.
 
 ### Fixed
 - Typing no longer waits while another host connects, stalls or transfers.

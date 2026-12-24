@@ -6,8 +6,8 @@ host, forwarding, X11 and import limits are in the
 
 ## Testing and platforms
 
-- 0.6 is a beta. It has been used on one Linux machine, from source. Windows and
-  the installed packages are what the beta tests. There is no macOS package.
+- 0.6 has been used on one Linux machine, from source. Windows and the installed
+  packages have not been tested yet. There is no macOS package.
 - Packages are not signed.
 - No usability study has been run. An eight-hour load test was not run either; one
   hour was.

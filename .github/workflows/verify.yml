@@ -66,13 +66,15 @@ jobs:
         run: bash scripts/ci-run.sh cargo fmt --check
 
       - name: Run clippy
-        run: bash scripts/ci-run.sh cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: bash scripts/ci-run.sh cargo clippy --keep-going --locked --workspace --all-targets -- -D warnings
 
+      # Even after a lint failure, so that one run shows every problem.
       - name: Run tests
+        if: ${{ !cancelled() }}
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/slopssh-config
           XDG_DATA_HOME: ${{ runner.temp }}/slopssh-data
-        run: bash scripts/ci-run.sh cargo test --locked --workspace
+        run: bash scripts/ci-run.sh cargo test --locked --workspace --no-fail-fast
 
       - name: Parse the Windows Explorer launch collector
         if: runner.os == 'Windows'
@@ -88,36 +90,40 @@ jobs:
           }
 
       - name: Run OpenSSH interoperability fixture
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: |
           sudo install -d -m 0755 /run/sshd
           bash scripts/ci-run.sh python3 scripts/run-openssh-fixture.py
 
       - name: Run route, authentication and forwarding fixture
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: bash scripts/ci-run.sh python3 scripts/run-routes-fixture.py
 
       - name: Run file transfer fixture
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: bash scripts/ci-run.sh python3 scripts/run-sftp-files-fixture.py
 
       - name: Run remote tools fixture
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: bash scripts/ci-run.sh python3 scripts/run-tools-fixture.py
 
       - name: Run frontend tests
+        if: ${{ !cancelled() }}
         working-directory: frontend
         run: bash ../scripts/ci-run.sh npm test
 
       - name: Check frontend
+        if: ${{ !cancelled() }}
         working-directory: frontend
         run: bash ../scripts/ci-run.sh npm run check
 
       - name: Install browser
+        if: ${{ !cancelled() }}
         working-directory: frontend
         run: npx playwright install chromium --only-shell
 
       - name: Run browser smoke tests
+        if: ${{ !cancelled() }}
         working-directory: frontend
         run: npm run test:e2e
 
@@ -172,13 +178,14 @@ jobs:
           npm run build
 
       - name: Run clippy with the plugin runtime
-        run: bash scripts/ci-run.sh cargo clippy --locked --workspace --all-targets --features plugins -- -D warnings
+        run: bash scripts/ci-run.sh cargo clippy --keep-going --locked --workspace --all-targets --features plugins -- -D warnings
 
       - name: Run tests with the plugin runtime
+        if: ${{ !cancelled() }}
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/slopssh-config
           XDG_DATA_HOME: ${{ runner.temp }}/slopssh-data
-        run: bash scripts/ci-run.sh cargo test --locked --workspace --features plugins
+        run: bash scripts/ci-run.sh cargo test --locked --workspace --no-fail-fast --features plugins
 
       - name: Build, install and run the example plugin
         if: runner.os == 'Linux'
@@ -215,7 +222,7 @@ jobs:
           tar -xzf "$name.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1 "$name/cargo-deny"
           rm "$name.tar.gz"
 
-      # Advisories run in audit.yml, which also gates stable promotion.
+      # Advisories run in audit.yml.
       - name: Check licences, bans and sources
         run: cargo deny --all-features check bans licenses sources
 

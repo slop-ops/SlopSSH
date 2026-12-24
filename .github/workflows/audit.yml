@@ -1,7 +1,6 @@
 name: Dependency advisories
 
 # Kept apart from verify.yml so that a new advisory does not stop test builds.
-# promote.yml calls this, so open advisories block a stable release.
 on:
   push:
     branches: [main]
@@ -10,11 +9,6 @@ on:
   schedule:
     - cron: '17 6 * * 1'
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      ref:
-        type: string
-        required: false
 
 permissions:
   contents: read
@@ -27,7 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:

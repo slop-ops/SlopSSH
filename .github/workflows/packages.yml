@@ -106,7 +106,7 @@ jobs:
             Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/tauri-release.json"
 
       # Runs only when the certificate secret exists. Without it the installers
-      # are unsigned and the release cannot be promoted.
+      # are unsigned.
       - name: Configure Authenticode signing
         if: env.HAS_WINDOWS_CERTIFICATE == 'true'
         shell: pwsh

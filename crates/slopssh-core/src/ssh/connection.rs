@@ -1155,10 +1155,15 @@ mod tests {
 
     #[tokio::test]
     async fn only_channels_this_client_asked_for_are_accepted() {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut handler = ClientHandler::new("channels.invalid".into(), 22);
         // A display is known, but no shell has asked for X11 yet.
+        #[cfg(unix)]
         let display = super::super::x11::X11Display::parse(":4093").map(Arc::new);
-        handler.x11_display = display.clone();
+        #[cfg(unix)]
+        {
+            handler.x11_display = display.clone();
+        }
         let (handle, server, _, _) = logged_in(handler).await;
 
         let refused = |result: Result<Channel<russh::server::Msg>, russh::Error>| {

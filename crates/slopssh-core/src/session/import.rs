@@ -824,10 +824,9 @@ mod tests {
         assert_eq!(folder.items[0].host, "10.0.0.1");
         assert_eq!(folder.items[1].port, 2222);
         assert_eq!(folder.items[1].auth_type, AuthType::PublicKey);
-        assert_eq!(
-            folder.items[1].private_key_path.as_deref(),
-            Some(Path::new("/keys/u@10.0.0.2-2222"))
-        );
+        // Windows puts a drive in front of it.
+        let key = folder.items[1].private_key_path.as_deref().unwrap();
+        assert!(key.ends_with("keys/u@10.0.0.2-2222"), "{}", key.display());
         assert_eq!(
             folder.items[0].folder_id.as_deref(),
             Some(folder.id.as_str())

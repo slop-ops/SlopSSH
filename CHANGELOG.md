@@ -33,6 +33,7 @@ Tested on one Linux machine. Windows and the installed packages have had little 
 - A release is published only after every test passes and the full package set is checked.
 
 ### Fixed
+- Processes, search and system information work from Windows. Its builds sent the scripts with Windows line endings, which Linux servers reject.
 - Typing no longer waits while another host connects, stalls or transfers.
 - Text split between two reads is no longer garbled.
 - A failed, cancelled or interrupted transfer leaves the original file as it was.

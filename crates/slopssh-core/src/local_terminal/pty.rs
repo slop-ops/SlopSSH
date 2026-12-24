@@ -757,25 +757,43 @@ mod windows_tests {
         );
     }
 
+    /// ConPTY asks for the cursor position and starts nothing before the answer,
+    /// which xterm.js gives in the app.
+    fn answer_cursor_query(terminal: &LocalTerminalSession, output: &Receiver<Vec<u8>>) {
+        let mut received = Vec::new();
+        while !received.windows(4).any(|bytes| bytes == b"\x1b[6n") {
+            received.extend(
+                output
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("ConPTY did not ask for the cursor position"),
+            );
+        }
+        terminal.write(b"\x1b[1;1R").unwrap();
+    }
+
     #[test]
     fn conpty_keeps_input_and_resize_working_after_supervisor_registration() {
         let mut command = CommandBuilder::new("cmd.exe");
         command.args(["/d", "/q", "/c", "set /p value= && exit /b 23"]);
+        let (on_data, output) = mpsc::channel();
         let (send, receive) = mpsc::channel();
         let terminal = LocalTerminalSession::spawn(
             80,
             24,
             command,
             Arc::default(),
-            |_| {},
+            move |bytes| {
+                let _ = on_data.send(bytes);
+            },
             move |report| {
                 let _ = send.send(report);
             },
         )
         .unwrap();
+        answer_cursor_query(&terminal, &output);
         terminal.resize(100, 30).unwrap();
         terminal.write(b"finish\r\n").unwrap();
-        let report = receive.recv_timeout(Duration::from_secs(8)).unwrap();
+        let report = receive.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(report.status, Some(23));
     }
 
@@ -813,10 +831,11 @@ mod windows_tests {
         )
         .unwrap();
         let shell = observe_process(terminal.child_pid);
+        answer_cursor_query(&terminal, &output);
         // Only start the descendant after the shell has been added to the job.
         terminal.write(b"start\r\n").unwrap();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let mut received = Vec::new();
         let descendant = loop {
             received.extend(

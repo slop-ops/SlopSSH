@@ -27,3 +27,16 @@ impl ScriptLoader {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_have_the_line_endings_of_the_servers_that_run_them() {
+        // Fails in a Windows checkout that ignores .gitattributes.
+        for (name, script) in ScriptLoader::load_all() {
+            assert!(!script.contains('\r'), "{name} has Windows line endings");
+        }
+    }
+}

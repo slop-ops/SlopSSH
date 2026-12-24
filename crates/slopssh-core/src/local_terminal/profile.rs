@@ -56,6 +56,13 @@ impl ShellProfile {
         };
 
         let mut command = CommandBuilder::new(&executable);
+        // A desktop launcher leaves TERM unset and a terminal launch leaves its own,
+        // so shells would think they run in a dumb terminal or in a different one.
+        #[cfg(unix)]
+        {
+            command.env("TERM", "xterm-256color");
+            command.env("COLORTERM", "truecolor");
+        }
         if !self.directory.as_os_str().is_empty() {
             ensure!(
                 self.directory.is_absolute() && self.directory.is_dir(),
@@ -156,6 +163,22 @@ fn detected_shell(_: ShellChoice) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn shells_are_told_which_terminal_they_run_in() {
+        let term = |profile: &ShellProfile| {
+            let (_, command) = profile.command("/bin/sh".into()).unwrap();
+            command.get_env("TERM").map(ToOwned::to_owned)
+        };
+        // Whatever this process inherited, including nothing.
+        assert_eq!(term(&ShellProfile::default()), Some("xterm-256color".into()));
+
+        let overridden = ShellProfile {
+            environment: BTreeMap::from([("TERM".into(), "vt100".into())]),
+            ..Default::default()
+        };
+        assert_eq!(term(&overridden), Some("vt100".into()));
+    }
 
     #[test]
     fn custom_profile_preserves_paths_arguments_and_environment() {

@@ -12,6 +12,7 @@ pub mod scripts;
 pub mod session;
 pub mod snippets;
 pub mod ssh;
+pub mod storage;
 pub mod tab_state;
 pub mod terminal;
 pub mod tools;

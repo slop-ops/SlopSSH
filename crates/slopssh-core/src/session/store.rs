@@ -1,12 +1,11 @@
-//! Persistent session tree storage with backup rotation.
+//! Persistent session tree storage with backups and recovery.
 
 use std::path::{Path, PathBuf};
 
 use super::folder::SessionFolder;
 use super::info::SessionInfo;
 use crate::config::paths;
-
-const MAX_BACKUPS: usize = 5;
+use crate::storage;
 
 /// Manages loading, saving, and mutating the session folder tree on disk.
 pub struct SessionStore {
@@ -17,48 +16,40 @@ pub struct SessionStore {
 impl SessionStore {
     /// Loads the session tree from the default path.
     pub fn load() -> anyhow::Result<Self> {
-        let path = paths::sessions_file()?;
+        let path =
+            paths::sessions_file().inspect_err(|_| storage::refuse(Path::new("sessions.json")))?;
         Self::load_from(&path)
     }
 
     /// Loads the session tree from an arbitrary file path.
     ///
-    /// Returns an empty root folder when the file does not exist.
+    /// A missing file is an empty list. A damaged one is recovered from its
+    /// backups and an unreadable one is never written; see [`storage::notices`].
     pub fn load_from(path: &Path) -> anyhow::Result<Self> {
-        if !path.exists() {
-            return Ok(Self {
-                root: SessionFolder::new("Root"),
-                path: Some(path.to_path_buf()),
-            });
-        }
-        let content = std::fs::read_to_string(path)?;
-        let root: SessionFolder = serde_json::from_str(&content)?;
+        let root = storage::load(path, |bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_else(|| SessionFolder::new("Root"));
         Ok(Self {
             root,
             path: Some(path.to_path_buf()),
         })
     }
 
-    /// Persists the session tree to the stored or default file path, rotating
-    /// backups before writing.
+    /// Persists the session tree to the file it was loaded from, rotating
+    /// backups.
     pub fn save(&self) -> anyhow::Result<()> {
-        let default_path = paths::sessions_file()?;
-        let path = self.path.as_deref().unwrap_or(&default_path);
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("This session list has no file to be saved to"))?;
         self.save_to(path)
     }
 
     /// Persists the session tree to an arbitrary file path with backup rotation.
     pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.exists()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        if path.exists() {
-            rotate_backups(path, MAX_BACKUPS)?;
-        }
-        let content = serde_json::to_string_pretty(&self.root)?;
-        std::fs::write(path, content)?;
+        let content = serde_json::to_vec_pretty(&self.root)?;
+        storage::save(path, &content, |bytes| {
+            serde_json::from_slice::<SessionFolder>(bytes).is_ok()
+        })?;
         Ok(())
     }
 
@@ -97,28 +88,11 @@ impl SessionStore {
     }
 }
 
+/// A list that belongs to no file: it can be read and changed, never saved.
 impl From<SessionFolder> for SessionStore {
     fn from(root: SessionFolder) -> Self {
         Self { root, path: None }
     }
-}
-
-/// Rotates up to `max_backups` numbered backup copies of `path`.
-fn rotate_backups(path: &Path, max_backups: usize) -> anyhow::Result<()> {
-    let oldest = path.with_extension(format!("json.bak.{}", max_backups));
-    if oldest.exists() {
-        std::fs::remove_file(&oldest)?;
-    }
-    for i in (2..=max_backups).rev() {
-        let src = path.with_extension(format!("json.bak.{}", i - 1));
-        let dst = path.with_extension(format!("json.bak.{}", i));
-        if src.exists() {
-            std::fs::rename(&src, &dst)?;
-        }
-    }
-    let first = path.with_extension("json.bak.1");
-    std::fs::copy(path, &first)?;
-    Ok(())
 }
 
 /// Recursively searches for a folder with the given `id` and returns a mutable
@@ -327,6 +301,30 @@ mod tests {
         assert!(bak_content.contains("V1"));
         assert!(bak_content.contains("old"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_list_without_a_file_is_never_written_to_the_default_one() {
+        let store = SessionStore::from(SessionFolder::new("Root"));
+        assert!(store.save().is_err());
+    }
+
+    #[test]
+    fn a_damaged_list_is_recovered_from_its_backup() {
+        let dir = std::env::temp_dir().join(format!("slopssh-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let mut store = SessionStore::load_from(&path).unwrap();
+        store.add_session(None, make_session("kept"));
+        store.save().unwrap();
+        store.add_session(None, make_session("newest"));
+        store.save().unwrap();
+        std::fs::write(&path, "{\"id\":").unwrap();
+
+        let recovered = SessionStore::load_from(&path).unwrap();
+        assert_eq!(recovered.root().items.len(), 1);
+        assert_eq!(recovered.root().items[0].name, "kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

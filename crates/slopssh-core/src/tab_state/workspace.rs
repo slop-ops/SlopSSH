@@ -7,7 +7,7 @@
 //! which is only read (to migrate) while `workspace.json` does not exist.
 
 use std::collections::HashSet;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::TabState;
 use crate::config::paths;
+use crate::storage::write_atomic;
 
 pub const VERSION: u64 = 2;
 /// Limits shared with `frontend/src/lib/workspace/tree.ts`.
@@ -549,39 +550,6 @@ pub fn sanitize(state: &mut Workspace) -> bool {
         sanitizer.changed = true;
     }
     sanitizer.changed
-}
-
-/// Writes through a synced temporary file and a rename in the same directory,
-/// so an interrupted save leaves the previous file intact.
-fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "no parent directory"))?;
-    std::fs::create_dir_all(dir)?;
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".tmp-{}", std::process::id()));
-    let temp = dir.join(name);
-
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&temp)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, path)?;
-        // Makes the rename itself durable; Windows cannot open directories.
-        #[cfg(unix)]
-        std::fs::File::open(dir)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        // Best effort: the original error is the one worth reporting.
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
 }
 
 #[cfg(test)]

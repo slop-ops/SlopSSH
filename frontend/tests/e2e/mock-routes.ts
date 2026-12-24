@@ -71,6 +71,10 @@ mockIPC(async (command, args) => {
         items: [],
         folders: [{ id: 'prod', name: 'Production', folders: [], items: [saved] }],
       }
+    case 'storage_notices':
+      return new URLSearchParams(location.search).has('damaged')
+        ? [{ kind: 'recovered', file: 'sessions.json', backup: '/cfg/sessions.json.bak.1', damaged: '/cfg/sessions.json.damaged-1' }]
+        : []
     case 'credential_exists':
       return true
     case 'create_session':

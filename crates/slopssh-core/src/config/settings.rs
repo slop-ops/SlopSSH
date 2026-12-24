@@ -1,8 +1,11 @@
 //! Application settings with TOML persistence and validation.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use super::paths;
+use crate::storage;
 
 /// Global application settings persisted as `settings.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,28 +138,47 @@ impl Settings {
 pub struct SettingsManager;
 
 impl SettingsManager {
-    /// Loads settings from disk, creating the file with defaults if it does not exist.
+    /// Loads settings from disk, creating the file with defaults if it does not
+    /// exist. A damaged file is recovered from its backups and an unreadable one
+    /// is never written; see [`storage::notices`].
     pub fn load() -> anyhow::Result<Settings> {
-        let path = paths::settings_file()?;
-        if !path.exists() {
-            let mut settings = Settings::default();
-            Self::save(&mut settings)?;
-            return Ok(settings);
+        Ok(Self::load_from(&paths::settings_file()?))
+    }
+
+    fn load_from(path: &Path) -> Settings {
+        if let Some(mut settings) = storage::load(path, parse) {
+            settings.validate();
+            return settings;
         }
-        let content = std::fs::read_to_string(&path)?;
-        let mut settings: Settings = toml::from_str(&content)?;
-        settings.validate();
-        Ok(settings)
+        let mut settings = Settings::default();
+        if matches!(path.try_exists(), Ok(false))
+            && let Err(error) = Self::save_to(path, &mut settings)
+        {
+            tracing::warn!(%error, "Could not create the settings file");
+        }
+        settings
     }
 
     /// Validates and persists settings to disk.
     pub fn save(settings: &mut Settings) -> anyhow::Result<()> {
+        Self::save_to(&paths::settings_file()?, settings)
+    }
+
+    fn save_to(path: &Path, settings: &mut Settings) -> anyhow::Result<()> {
         settings.validate();
-        let path = paths::settings_file()?;
         let content = toml::to_string_pretty(settings)?;
-        std::fs::write(&path, content)?;
+        storage::save(path, content.as_bytes(), |bytes| parse(bytes).is_some())?;
         Ok(())
     }
+}
+
+/// An empty file would read as all defaults, so it counts as damaged.
+fn parse(bytes: &[u8]) -> Option<Settings> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    toml::from_str(text).ok()
 }
 
 #[cfg(test)]
@@ -345,5 +367,23 @@ theme = "light"
         assert_eq!(s.language, "en");
         assert_eq!(s.theme, "dark");
         assert_eq!(s.log_level, "info");
+    }
+
+    #[test]
+    fn a_truncated_settings_file_is_recovered_and_not_replaced_by_defaults() {
+        let dir = std::env::temp_dir().join(format!("slopssh-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        let mut settings = SettingsManager::load_from(&path);
+        settings.font_size = 19;
+        SettingsManager::save_to(&path, &mut settings).unwrap();
+        settings.font_size = 21;
+        SettingsManager::save_to(&path, &mut settings).unwrap();
+
+        for damaged in ["", "font_family = \"Jet"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(SettingsManager::load_from(&path).font_size, 19);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -263,7 +263,7 @@ impl PluginManager {
             }
         }
         let content = serde_json::to_string_pretty(&all_settings)?;
-        std::fs::write(dir.join("plugin_settings.json"), content)?;
+        crate::storage::write_atomic(&dir.join("plugin_settings.json"), content.as_bytes())?;
         Ok(())
     }
 

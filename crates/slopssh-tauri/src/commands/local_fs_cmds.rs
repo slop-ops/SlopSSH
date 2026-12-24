@@ -23,6 +23,7 @@ pub async fn local_list_dir(path: Option<String>) -> Result<serde_json::Value, S
     let json_entries: Vec<serde_json::Value> = entries
         .into_iter()
         .map(|entry| {
+            let target = std::fs::read_link(&entry.path).ok();
             serde_json::json!({
                 "name": entry.name,
                 "path": entry.path,
@@ -31,6 +32,9 @@ pub async fn local_list_dir(path: Option<String>) -> Result<serde_json::Value, S
                 "isSymlink": entry.attributes.file_type == FileType::Symlink,
                 "size": entry.attributes.size,
                 "modified": entry.attributes.modified.map(|s| s * 1000),
+                "permissions": entry.attributes.permissions,
+                "linkTarget": target.as_ref().map(|t| t.to_string_lossy()),
+                "linkIsDir": target.is_some() && std::path::Path::new(&entry.path).is_dir(),
             })
         })
         .collect();
@@ -54,10 +58,31 @@ pub async fn local_remove(path: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to remove '{}': {}", path, e))
 }
 
+/// Renames without ever replacing an existing file.
 #[tauri::command]
 pub async fn local_rename(from: String, to: String) -> Result<(), String> {
     let fs = LocalFileSystem::new();
     fs.rename(&from, &to)
         .await
         .map_err(|e| format!("Failed to rename '{}' to '{}': {}", from, to, e))
+}
+
+/// Changes permission bits. A link changes its target.
+#[tauri::command]
+pub async fn local_chmod(path: String, mode: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if mode > 0o7777 {
+            return Err("Invalid permissions".to_string());
+        }
+        tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            .await
+            .map_err(|e| format!("Failed to change permissions of '{}': {}", path, e))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Err("Permissions cannot be changed on this system".to_string())
+    }
 }

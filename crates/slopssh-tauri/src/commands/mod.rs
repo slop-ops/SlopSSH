@@ -1,3 +1,5 @@
+pub mod archive_cmds;
+pub mod editor_cmds;
 pub mod import_cmds;
 pub mod key_cmds;
 pub mod local_fs_cmds;
@@ -14,6 +16,8 @@ pub mod tab_state_cmds;
 pub mod tools_cmds;
 pub mod transfer_cmds;
 
+pub use archive_cmds::*;
+pub use editor_cmds::*;
 pub use import_cmds::*;
 pub use key_cmds::*;
 pub use local_fs_cmds::*;

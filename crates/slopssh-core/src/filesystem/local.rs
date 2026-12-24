@@ -64,6 +64,17 @@ impl Default for LocalFileSystem {
     }
 }
 
+#[cfg(unix)]
+fn permissions(metadata: &std::fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(metadata.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn permissions(_: &std::fs::Metadata) -> Option<u32> {
+    None
+}
+
 #[async_trait::async_trait]
 impl FileSystem for LocalFileSystem {
     async fn list_dir(&self, path: &str) -> Result<Vec<DirEntry>, FileSystemError> {
@@ -79,6 +90,7 @@ impl FileSystem for LocalFileSystem {
                 continue;
             }
 
+            // Does not follow links, so links are listed as links.
             let metadata = match entry.metadata().await {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -107,7 +119,7 @@ impl FileSystem for LocalFileSystem {
                     size: metadata.len(),
                     file_type,
                     modified,
-                    permissions: None,
+                    permissions: permissions(&metadata),
                     uid: None,
                     gid: None,
                 },
@@ -164,7 +176,8 @@ impl FileSystem for LocalFileSystem {
 
     async fn remove(&self, path: &str) -> Result<(), FileSystemError> {
         let full_path = self.resolve(path);
-        let metadata = fs::metadata(&full_path)
+        // Of the entry itself: deleting a link must not touch what it points to.
+        let metadata = fs::symlink_metadata(&full_path)
             .await
             .map_err(FileSystemError::from)?;
         if metadata.is_dir() {
@@ -181,9 +194,22 @@ impl FileSystem for LocalFileSystem {
     async fn rename(&self, from: &str, to: &str) -> Result<(), FileSystemError> {
         let from_path = self.resolve(from);
         let to_path = self.resolve(to);
-        fs::rename(&from_path, &to_path)
-            .await
-            .map_err(FileSystemError::from)
+        // A plain rename would silently replace an existing file. A change of
+        // letter case on a case-insensitive disk names the same entry.
+        let same_entry = from_path != to_path
+            && from_path.to_string_lossy().to_lowercase()
+                == to_path.to_string_lossy().to_lowercase()
+            && std::fs::canonicalize(&from_path).ok() == std::fs::canonicalize(&to_path).ok();
+        tokio::task::spawn_blocking(move || {
+            if same_entry {
+                std::fs::rename(&from_path, &to_path)
+            } else {
+                crate::file_transfer::endpoint::rename_no_clobber(&from_path, &to_path)
+            }
+        })
+        .await
+        .map_err(|error| FileSystemError::Other(error.to_string()))?
+        .map_err(FileSystemError::from)
     }
 
     async fn read_file(&self, path: &str) -> Result<Vec<u8>, FileSystemError> {
@@ -224,6 +250,31 @@ mod tests {
     fn test_local_get_home_dir() {
         let home = LocalFileSystem::get_home_dir();
         assert!(!home.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rename_and_remove_never_damage_another_file() {
+        let dir = std::env::temp_dir().join(format!("slopssh-local-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("a"), "a").unwrap();
+        std::fs::write(dir.join("b"), "b").unwrap();
+        std::fs::write(dir.join("folder/kept"), "kept").unwrap();
+        std::os::unix::fs::symlink("folder", dir.join("link")).unwrap();
+        let fs = LocalFileSystem::new();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+
+        let taken = fs.rename(&path("a"), &path("b")).await;
+        assert!(matches!(taken, Err(FileSystemError::AlreadyExists(_))));
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"a");
+        assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"b");
+        assert!(fs.rename(&path("folder"), &path("b")).await.is_err());
+        fs.rename(&path("a"), &path("c")).await.unwrap();
+        assert!(!dir.join("a").exists());
+
+        fs.remove(&path("link")).await.unwrap();
+        assert!(dir.join("folder/kept").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

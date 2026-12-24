@@ -1,5 +1,6 @@
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import { filesCommand } from './mock-files'
 
 mockWindows('main')
 // Settings outlive a reload, as the file on disk would.
@@ -22,6 +23,8 @@ const shell = {
 Object.assign(window, { mockShell: shell })
 let resolveTrust: ((decision: string) => void) | undefined
 mockIPC(async (command, args) => {
+  const files = await filesCommand(command, args)
+  if (files) return files.value
   switch (command) {
     case 'list_sessions':
       return {

@@ -28,3 +28,4 @@ PLAN.md
 TODO.md
 agent/
 scratch/
+__pycache__/

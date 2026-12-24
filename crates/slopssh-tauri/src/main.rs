@@ -79,6 +79,24 @@ fn save_window_bounds_on_close(window: &tauri::WebviewWindow) {
     }
 }
 
+/// The window is built here rather than from the configuration alone, which has
+/// no switch for clipboard access. Without it WebKitGTK refuses to read text
+/// that another application copied, so pasting into a terminal fails.
+fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    for config in app
+        .config()
+        .app
+        .windows
+        .iter()
+        .filter(|w| w.label == "main")
+    {
+        tauri::WebviewWindowBuilder::from_config(app, config)?
+            .enable_clipboard_access()
+            .build()?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let settings = SettingsManager::load().unwrap_or_default();
@@ -202,6 +220,8 @@ pub fn run() {
             quit::quit_confirm,
         ])
         .setup(move |app| {
+            create_main_window(app.handle())?;
+
             let app_menu = menu::create_menu(app.handle())?;
             app.set_menu(app_menu)?;
 

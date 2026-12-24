@@ -355,6 +355,52 @@ test('closes the narrow sidebar when the showing host is chosen again', async ({
   await expect(page.getByRole('tab')).toHaveCount(1)
 })
 
+test('cancels a pending connection from the pane without calling it an error', async ({ page }) => {
+  await start(page)
+  await page.evaluate(() => {
+    ;(window as unknown as { mockHosts: { hold: boolean } }).mockHosts.hold = true
+  })
+  await hostRow(page, 'Alpha').getByRole('button', { name: /^Alpha/ }).click()
+  const panel = page.locator('.terminal-panel.active')
+  // While connecting there is nothing to disconnect, only something to cancel.
+  await expect(hostRow(page, 'Alpha').getByRole('button', { name: 'Cancel' })).toBeVisible()
+  await expect(hostRow(page, 'Alpha').getByRole('button', { name: 'Disconnect' })).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Cancel' }).click()
+
+  await expect(panel.getByRole('button', { name: 'Connect' })).toBeVisible()
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Cancel connection' })).toHaveCount(0)
+  expect(await page.evaluate(() => {
+    const { cancels, disconnects } = (window as unknown as { mockHosts: { cancels: string[]; disconnects: string[] } }).mockHosts
+    return { cancels, disconnects }
+  })).toEqual({ cancels: ['alpha'], disconnects: [] })
+})
+
+test('asks before disconnecting a host whose forwards are in use, not merely ended', async ({ page }) => {
+  await start(page)
+  await hostRow(page, 'Alpha').getByRole('button', { name: /^Alpha/ }).click()
+  await ready(page)
+  await page.keyboard.press('Control+Shift+X')
+  await expect(page.getByRole('tab')).toHaveCount(0)
+  const forwards = (state: 'active' | 'ended') =>
+    page.evaluate((value) => {
+      ;(window as unknown as { mockHosts: { forwards: unknown[] } }).mockHosts.forwards = [{ session_id: 'alpha', state: value }]
+    }, state)
+  const disconnect = hostRow(page, 'Alpha').getByRole('button', { name: 'Disconnect' })
+
+  await forwards('active')
+  await disconnect.click()
+  const dialog = page.getByRole('alertdialog', { name: 'Disconnect Alpha?' })
+  await expect(dialog).toContainText('Port forwards in use: 1')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(disconnect).toBeVisible()
+
+  await forwards('ended')
+  await disconnect.click()
+  await expect(disconnect).toBeHidden()
+  await expect(dialog).toHaveCount(0)
+})
+
 async function violations(page: Page) {
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
   return result.violations.map((item) => `${item.id}: ${item.nodes.map((node) => node.target.join(' ')).join(', ')}`)

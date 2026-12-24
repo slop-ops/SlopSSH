@@ -159,9 +159,11 @@
         { label: t('shell.rail.splitRight'), action: 'right', disabled: !workspace.store.tabs.length },
         { label: t('shell.rail.splitDown'), action: 'bottom', disabled: !workspace.store.tabs.length },
         { label: '', separator: true },
-        status === 'connected' || status === 'connecting'
+        status === 'connected'
           ? { label: t('shell.actions.disconnect'), action: 'disconnect' }
-          : { label: t(status === 'lost' ? 'shell.actions.reconnect' : 'shell.actions.connect'), action: 'open' },
+          : status === 'connecting'
+            ? { label: t('shell.actions.cancel'), action: 'cancel' }
+            : { label: t(status === 'lost' ? 'shell.actions.reconnect' : 'shell.actions.connect'), action: 'open' },
         { label: t('shell.rail.forget'), action: 'forget' },
         { label: '', separator: true },
         { label: t('shell.rail.moveTo', { folder: t('sidebar.rootLevel') }), action: 'move:' },
@@ -174,6 +176,7 @@
         else if (action === 'tab') workspace.openHost(host.id)
         else if (action === 'right' || action === 'bottom') workspace.openHost(host.id, action)
         else if (action === 'disconnect') onDisconnect(host.id)
+        else if (action === 'cancel') void workspace.cancelConnect(host.id)
         else if (action === 'forget') void run(() => api.credentialDelete(host.id))
         else if (action === 'delete') deleting = host
         else void move(host.id, action.slice('move:'.length) || undefined)
@@ -240,7 +243,7 @@
         <button type="button" class="icon-button" onclick={() => (naming = !naming)} aria-expanded={naming} aria-label={t('shell.rail.newFolder')} title={t('shell.rail.newFolder')}>
           <Icon name="folder-plus" />
         </button>
-        <button type="button" class="icon-button" onclick={onImport} aria-label={t('sidebar.importSshConfig')} title={t('sidebar.importSshConfig')}>
+        <button type="button" class="icon-button" onclick={onImport} aria-label={t('routes.importExport')} title={t('routes.importExport')}>
           <Icon name="download" />
         </button>
         <button type="button" class="icon-button" onclick={() => onNewSession()} aria-label={t('shell.rail.addHost')} title={t('shell.rail.addHost')}>
@@ -352,9 +355,13 @@
                         {/if}
                       </span>
                     </button>
-                    {#if status === 'connected' || status === 'connecting'}
+                    {#if status === 'connected'}
                       <button type="button" class="icon-button" onclick={() => onDisconnect(host.id)} aria-label={t('shell.actions.disconnect')} aria-describedby="host-{host.id}" title={t('shell.actions.disconnect')}>
                         <Icon name="unplug" />
+                      </button>
+                    {:else if status === 'connecting'}
+                      <button type="button" class="icon-button" onclick={() => workspace.cancelConnect(host.id)} aria-label={t('shell.actions.cancel')} aria-describedby="host-{host.id}" title={t('shell.actions.cancel')}>
+                        <Icon name="close" />
                       </button>
                     {/if}
                     <button type="button" class="icon-button" onclick={(event) => hostMenu(event, host)} aria-haspopup="menu" aria-label={t('shell.rail.hostActions')} aria-describedby="host-{host.id}" title={t('shell.rail.hostActions')}>

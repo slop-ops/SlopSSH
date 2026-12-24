@@ -1,19 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionStateEvent } from '$lib/api/tools'
+import type { ConnectionPhase } from '$lib/types'
 import type { WorkspaceState } from '$lib/api/workspace'
 import { commandHost, type WindowActions } from '$lib/workspace/commands'
 import { dropSide } from '$lib/workspace/drag'
 import { cdCommand, uniqueTitle } from '$lib/workspace/labels'
-import { createPasswordPrompt } from '$lib/workspace/password.svelte'
 import { createWorkspaceStore } from '$lib/workspace/store.svelte'
 import { leaves, type Leaf, type Node } from '$lib/workspace/tree'
-import { createWorkspace, type WorkspaceOptions } from '$lib/workspace/workspace.svelte'
+import { createWorkspace } from '$lib/workspace/workspace.svelte'
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 interface Attempt {
   id: string
-  password: string | undefined
+  phase(phase: ConnectionPhase): void
   succeed(): void
   fail(reason: string): void
 }
@@ -23,9 +23,10 @@ function harness(initial: WorkspaceState = { version: 2, tabs: [], activeTabId: 
   const events = new Map<string, (event: SessionStateEvent) => void>()
   const api = {
     connect: vi.fn(
-      (id: string, password: string | undefined) =>
-        new Promise<void>((succeed, fail) => attempts.push({ id, password, succeed: () => succeed(), fail })),
+      (id: string, phase: (phase: ConnectionPhase) => void) =>
+        new Promise<void>((succeed, fail) => attempts.push({ id, phase, succeed: () => succeed(), fail })),
     ),
+    cancel: vi.fn(async (_id: string) => {}),
     disconnect: vi.fn(async (_id: string) => {}),
     watch: vi.fn(async (id: string, handler: (event: SessionStateEvent) => void) => {
       events.set(id, handler)
@@ -42,14 +43,14 @@ function harness(initial: WorkspaceState = { version: 2, tabs: [], activeTabId: 
   const send = vi.fn()
   const warn = vi.fn()
   const announce = vi.fn()
-  const askPassword = vi.fn<WorkspaceOptions['askPassword']>(async () => null)
+  const notify = vi.fn()
   const workspace = createWorkspace({
     store,
     api,
     send,
     warn,
     announce,
-    askPassword,
+    notify,
     profile: (id) => ({ id, name: id, host: `${id}.test`, port: 22, username: 'me' }) as never,
   })
 
@@ -74,7 +75,7 @@ function harness(initial: WorkspaceState = { version: 2, tabs: [], activeTabId: 
     return leafId
   }
 
-  return { store, workspace, api, attempts, emit, accept, live, state, send, warn, announce, askPassword }
+  return { store, workspace, api, attempts, emit, accept, live, state, send, warn, announce, notify }
 }
 
 const lostExit = { reason: 'transport_lost' as const, status: null, signal: null, message: null }
@@ -155,31 +156,74 @@ describe('connections', () => {
     const pane = workspace.openHost('a')!
     await settle()
     workspace.closeLeaf(pane)
-    expect(api.disconnect).toHaveBeenCalledTimes(1)
+    expect(api.cancel).toHaveBeenCalledTimes(1)
+    expect(api.disconnect).not.toHaveBeenCalled()
     expect(workspace.statusOf('a')).toBe('offline')
     attempts[0].succeed()
     await settle()
-    expect(api.disconnect).toHaveBeenCalledTimes(2)
+    expect(api.disconnect).toHaveBeenCalledTimes(1)
     expect(state(pane)).toBe('offline')
     expect(store.tabs).toEqual([])
   })
 
-  it('asks for a password once and gives up quietly when cancelled', async () => {
-    const { workspace, attempts, askPassword, accept, state } = harness()
-    askPassword.mockResolvedValueOnce({ password: 'secret', save: false })
+  it('returns to offline after a cancelled attempt, without an error', async () => {
+    const { workspace, api, attempts, announce, state } = harness()
     const pane = workspace.openHost('a')!
     await settle()
-    attempts[0].fail('password_required')
-    await accept('a')
-    expect(attempts.map((item) => item.password)).toEqual([undefined, 'secret'])
-    expect(state(pane)).toBe('connecting')
+    attempts[0].phase('awaiting_input')
+    expect(workspace.connections.get('a').phase).toBe('awaiting_input')
+    await workspace.cancelConnect('a')
+    expect(api.cancel).toHaveBeenCalledWith('a')
+    attempts[0].fail('SSH connection cancelled')
+    await settle()
+    expect(workspace.connections.get('a')).toEqual({ status: 'offline', phase: null, error: null })
+    expect(state(pane)).toBe('offline')
+    expect(announce).toHaveBeenLastCalledWith('Connection to a cancelled')
+  })
 
-    const other = workspace.openHost('b')!
+  it('returns to lost when a reconnect is refused at a sign-in question', async () => {
+    const { store, workspace, attempts, emit, live, notify, state } = harness()
+    await store.load()
+    const pane = await live('a')
+    emit('a', 'lost', 1)
+    workspace.requestLeaf(pane)
     await settle()
-    attempts[2].fail('password_required')
+    attempts[1].phase('cancelled')
+    attempts[1].fail('Authentication was cancelled for a')
     await settle()
-    expect(workspace.statusOf('b')).toBe('offline')
-    expect(workspace.isWanted(other)).toBe(false)
+    expect(workspace.connections.get('a')).toEqual({ status: 'lost', phase: null, error: null })
+    expect(state(pane)).toBe('lost')
+    expect(notify).toHaveBeenCalledWith('Authentication was cancelled for a')
+  })
+
+  it('leaves a live connection alone when asked to cancel', async () => {
+    const { store, workspace, api, live } = harness()
+    await store.load()
+    await live('a')
+    await workspace.cancelConnect('a')
+    expect(api.cancel).not.toHaveBeenCalled()
+    expect(workspace.statusOf('a')).toBe('connected')
+  })
+
+  it('starts a new attempt only after the cancelled one has returned', async () => {
+    const { workspace, api, attempts, accept } = harness()
+    const pane = workspace.openHost('a')!
+    await settle()
+    await workspace.cancelConnect('a')
+    workspace.requestLeaf(pane)
+    await settle()
+    expect(api.connect).toHaveBeenCalledTimes(1)
+    attempts[0].fail('SSH connection cancelled')
+    await accept('a')
+    expect(api.connect).toHaveBeenCalledTimes(2)
+    expect(workspace.statusOf('a')).toBe('connected')
+  })
+
+  it('splits a pane towards the nearest edge', () => {
+    const box = { left: 0, top: 0, width: 100, height: 100 }
+    expect([dropSide(box, 5, 50), dropSide(box, 95, 50), dropSide(box, 50, 5), dropSide(box, 50, 95)]).toEqual([
+      'left', 'right', 'top', 'bottom',
+    ])
   })
 
   it('keeps the transport when the last pane closes, until disconnect is asked for', async () => {
@@ -341,18 +385,5 @@ describe('helpers', () => {
     expect([dropSide(box, 5, 50), dropSide(box, 95, 50), dropSide(box, 50, 5), dropSide(box, 50, 95)]).toEqual([
       'left', 'right', 'top', 'bottom',
     ])
-  })
-
-  it('asks for one password at a time', async () => {
-    const prompt = createPasswordPrompt()
-    const first = prompt.ask('a')
-    const second = prompt.ask('b')
-    await settle()
-    expect(prompt.request?.id).toBe('a')
-    prompt.request!.answer(null)
-    await settle()
-    expect(prompt.request?.id).toBe('b')
-    prompt.request!.answer({ password: 'p', save: true })
-    expect(await Promise.all([first, second])).toEqual([null, { password: 'p', save: true }])
   })
 })

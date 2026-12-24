@@ -30,6 +30,7 @@
       action: busy ? t(host.phase ? `connectionPhase.${host.phase}` : 'shell.status.connecting') : t(action),
       busy,
       run: () => workspace.requestLeaf(leaf.id),
+      cancel: busy ? () => void workspace.cancelConnect(profileId) : undefined,
     }
   })
 </script>

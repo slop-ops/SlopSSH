@@ -19,6 +19,7 @@
   import SettingsDialog from '../settings/SettingsDialog.svelte'
   import * as api from '$lib/api/invoke'
   import { quitAnswer, quitConfirm } from '$lib/api/app'
+  import { portForwardList, sshCancelConnect } from '$lib/api/routes'
   import { onSessionState } from '$lib/api/tools'
   import { registerAppCommands } from '$lib/commands/app'
   import { loadInputSettings } from '$lib/commands/boot'
@@ -35,7 +36,6 @@
   import { t } from '$lib/utils/i18n'
   import { clearSessionCache } from '$lib/utils/toolCache'
   import { commandHost } from '$lib/workspace/commands'
-  import { createPasswordPrompt } from '$lib/workspace/password.svelte'
   import { createProfiles } from '$lib/workspace/profiles.svelte'
   import { createQuitGuard } from '$lib/workspace/quit.svelte'
   import { createWorkspaceStore } from '$lib/workspace/store.svelte'
@@ -43,22 +43,22 @@
 
   const store = createWorkspaceStore()
   const profiles = createProfiles()
-  const password = createPasswordPrompt()
 
   let announcement = $state('')
   const workspace = createWorkspace({
     store,
     api: {
-      connect: (id, secret, save, onPhase) => api.sshConnect(id, secret, save, onPhase),
+      connect: (id, onPhase) => api.sshConnect(id, undefined, undefined, onPhase),
+      cancel: sshCancelConnect,
       disconnect: (id) => api.sshDisconnect(id),
       watch: onSessionState,
       isConnected: (id) => api.sshIsConnected(id),
       openSftp: (id) => api.sftpConnect(id),
     },
     profile: (id) => profiles.find(id),
-    askPassword: (id) => password.ask(id),
     announce: (message) => (announcement = message),
     warn: (message) => showToast(message, 'warning'),
+    notify: (message) => showToast(message, 'info'),
     hostGone: clearSessionCache,
   })
 
@@ -82,7 +82,7 @@
   let about = $state.raw<{ check: boolean } | null>(null)
   let newSession = $state.raw<{ folderId: string | null } | null>(null)
   let showImport = $state(false)
-  let disconnecting = $state.raw<{ id: string; panes: number } | null>(null)
+  let disconnecting = $state.raw<{ id: string; panes: number; forwards: number } | null>(null)
   let paneMenu = $state<PaneMenu>()
 
   let railShown = $derived(narrow.current ? overlayOpen : !collapsed)
@@ -104,13 +104,15 @@
     rail?.focusSearch()
   }
 
-  /** Disconnecting ends shells and transfers, so ask when there are any. */
-  function requestDisconnect(id: string) {
+  /** Disconnecting ends shells, transfers and forwards, so ask when there are any. */
+  async function requestDisconnect(id: string) {
+    const listed = await portForwardList(id).catch(() => [])
+    const forwards = listed.filter((forward) => forward.state !== 'ended').length
     const panes = workspace
       .hostLeaves(id)
       .filter((leaf) => ['live', 'connecting'].includes(store.runtimeOf(leaf.id).state)).length
     const transferring = getTransfers().some((item) => item.session_id === id && !isFinal(item.status))
-    if (panes || transferring) disconnecting = { id, panes }
+    if (panes || transferring || forwards) disconnecting = { id, panes, forwards }
     else void workspace.disconnect(id)
   }
 
@@ -246,7 +248,7 @@
 
 <PaneMenu {workspace} bind:this={paneMenu} />
 
-<SessionDialogs {workspace} {profiles} {password} bind:newSession bind:showImport />
+<SessionDialogs {profiles} bind:newSession bind:showImport />
 
 <SettingsDialog bind:open={showSettings} />
 
@@ -257,7 +259,10 @@
 <ConfirmDialog
   open={disconnecting !== null}
   title={t('shell.confirm.disconnectTitle', { host: disconnecting ? workspace.nameOf(disconnecting.id) : '' })}
-  message={t('shell.confirm.disconnect', { count: String(disconnecting?.panes ?? 0) })}
+  message={t('shell.confirm.disconnect', {
+    count: String(disconnecting?.panes ?? 0),
+    forwards: String(disconnecting?.forwards ?? 0),
+  })}
   confirmLabel={t('shell.actions.disconnect')}
   cancelLabel={t('common.cancel')}
   isDanger

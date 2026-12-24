@@ -23,7 +23,7 @@
   <p class="where">{workspace.hostLabel(leaf)}</p>
   {#if waiting}
     <p role="status">{host.phase ? t(`connectionPhase.${host.phase}`) : t('shell.status.connecting')}</p>
-    <button type="button" class="btn" onclick={() => workspace.disconnect(profileId)}>{t('shell.actions.cancel')}</button>
+    <button type="button" class="btn" onclick={() => workspace.cancelConnect(profileId)}>{t('shell.actions.cancel')}</button>
   {:else}
     {#if host.status === 'failed' && host.error}
       <p class="error" role="alert">{host.error}</p>

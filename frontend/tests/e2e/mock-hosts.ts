@@ -44,10 +44,15 @@ const hosts = {
   connects: [] as string[],
   disconnects: [] as string[],
   opened: [] as { host: string; channelId: string }[],
+  /** Keeps the next connections waiting until cancelled. */
+  hold: false,
+  cancels: [] as string[],
+  forwards: [] as { session_id: string; state: 'active' | 'ended' }[],
   /** The network goes away under one server. */
   drop: (host: string) => end(host, 'lost'),
 }
 Object.assign(window, { mockHosts: hosts })
+const held = new Map<string, () => void>()
 
 const shell = () =>
   (window as unknown as { mockShell: { writes: { channelId: string; text: string }[]; closed: string[] } }).mockShell
@@ -64,10 +69,21 @@ internals.invoke = async (command, args, options) => {
       }
     case 'ssh_connect': {
       hosts.connects.push(input.sessionId)
+      if (hosts.hold) {
+        await new Promise<void>((resolve) => held.set(input.sessionId, resolve))
+        await emit(`ssh-connection-phase-${input.attemptId}`, 'cancelled')
+        throw 'SSH connection cancelled'
+      }
       live.add(input.sessionId)
       await emit(`session-state-${input.sessionId}`, { state: 'connected', generation: ++generation })
       return { session_id: input.sessionId, host_key_status: 'Trusted', host_key_fingerprint: null }
     }
+    case 'ssh_cancel_connect':
+      hosts.cancels.push(input.sessionId)
+      held.get(input.sessionId)?.()
+      return
+    case 'port_forward_list':
+      return hosts.forwards.filter((forward) => forward.session_id === input.sessionId)
     case 'ssh_disconnect':
       hosts.disconnects.push(input.sessionId)
       return end(input.sessionId, 'closed')

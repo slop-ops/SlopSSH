@@ -13,31 +13,23 @@ export interface HostConnection {
 }
 
 export interface ConnectionApi {
-  connect(
-    id: string,
-    password: string | undefined,
-    save: boolean | undefined,
-    onPhase: (phase: ConnectionPhase) => void,
-  ): Promise<unknown>
+  /** Passwords and other sign-in questions are asked by the app during this call. */
+  connect(id: string, onPhase: (phase: ConnectionPhase) => void): Promise<unknown>
+  /** Abandons a pending attempt; a live connection is left alone. */
+  cancel(id: string): Promise<void>
   disconnect(id: string): Promise<void>
   /** Subscribes to `session-state-{id}`. */
   watch(id: string, handler: (event: SessionStateEvent) => void): Promise<() => void>
 }
 
-export interface Credentials {
-  password: string
-  save: boolean
-}
-
 export interface ConnectionEvents {
-  /** `null` cancels the attempt. */
-  askPassword(id: string): Promise<Credentials | null>
   connecting?(id: string): void
   connected(id: string): void
   /** A live connection ended: `lost` by itself, `closed` on request. */
   gone(id: string, reason: 'lost' | 'closed'): void
-  /** An attempt ended without a connection; `error` is `null` when cancelled. */
-  failed(id: string, error: string | null): void
+  failed(id: string, error: string): void
+  /** An attempt was abandoned. `reason` is set when a sign-in question was refused. */
+  cancelled(id: string, reason: string | null): void
 }
 
 const OFFLINE: HostConnection = { status: 'offline', phase: null, error: null }
@@ -52,13 +44,24 @@ export function createConnections(api: ConnectionApi, events: ConnectionEvents) 
   const newest = new Map<string, number>()
   const dead = new Map<string, number>()
   const watches = new Map<string, Promise<void>>()
+  /** The backend takes one attempt per host: a new one waits for the last to return. */
+  const calls = new Map<string, Promise<unknown>>()
+  /** Hosts whose last connection dropped by itself. */
+  const lost = new Set<string>()
   const stops: (() => void)[] = []
   let disposed = false
 
   const get = (id: string): HostConnection => hosts[id] ?? OFFLINE
 
   function set(id: string, patch: Partial<HostConnection>) {
+    if (patch.status === 'lost') lost.add(id)
+    else if (patch.status === 'connected' || patch.status === 'offline') lost.delete(id)
     hosts = { ...hosts, [id]: { ...get(id), ...patch } }
+  }
+
+  /** Where a host goes when an attempt is abandoned: back to how it was. */
+  function abandon(id: string) {
+    set(id, { status: lost.has(id) ? 'lost' : 'offline', phase: null, error: null })
   }
 
   function handle(id: string, event: SessionStateEvent) {
@@ -99,41 +102,41 @@ export function createConnections(api: ConnectionApi, events: ConnectionEvents) 
   async function attempt(id: string, token: number): Promise<boolean> {
     const stale = () => attempts.get(id) !== token
     await watch(id)
-    let credentials: Credentials | null = null
-    for (;;) {
+    await calls.get(id)
+    if (stale()) return false
+    const overBefore = dead.get(id)
+    let cancelled = false
+    const call = api.connect(id, (phase) => {
+      if (stale()) return
+      if (phase === 'cancelled') cancelled = true
+      else set(id, { phase })
+    })
+    calls.set(id, call.catch(() => {}))
+    try {
+      await call
+    } catch (reason) {
       if (stale()) return false
-      const overBefore = dead.get(id)
-      try {
-        await api.connect(id, credentials?.password, credentials?.save, (phase) => {
-          if (!stale()) set(id, { phase })
-        })
-      } catch (reason) {
-        if (stale()) return false
-        const message = String(reason)
-        if (!credentials && message.includes('password_required')) {
-          credentials = await events.askPassword(id)
-          if (stale()) return false
-          if (credentials) continue
-          set(id, { status: 'offline', phase: null })
-          events.failed(id, null)
-          return false
-        }
+      const message = String(reason)
+      if (cancelled) {
+        abandon(id)
+        events.cancelled(id, message)
+      } else {
         set(id, { status: 'failed', phase: null, error: message })
         events.failed(id, message)
-        return false
       }
-      if (stale()) {
-        // Cancelled while it was being made: do not leave it open unseen.
-        // A newer attempt, if any, shares the same transport and keeps it.
-        if (!pending.has(id) && get(id).status !== 'connected') await api.disconnect(id).catch(() => {})
-        return false
-      }
-      // The new connection already dropped.
-      if (dead.get(id) !== overBefore) return false
-      set(id, { status: 'connected', phase: null, error: null })
-      events.connected(id)
-      return true
+      return false
     }
+    if (stale()) {
+      // Cancelled too late to stop it: do not leave it open unseen.
+      // A newer attempt, if any, shares the same transport and keeps it.
+      if (!pending.has(id) && get(id).status !== 'connected') await api.disconnect(id).catch(() => {})
+      return false
+    }
+    // The new connection already dropped.
+    if (dead.get(id) !== overBefore) return false
+    set(id, { status: 'connected', phase: null, error: null })
+    events.connected(id)
+    return true
   }
 
   /** Resolves true once the host is connected. Concurrent calls share one attempt. */
@@ -159,12 +162,20 @@ export function createConnections(api: ConnectionApi, events: ConnectionEvents) 
     dead.set(id, newest.get(id) ?? 0)
   }
 
+  async function cancel(id: string): Promise<void> {
+    if (get(id).status !== 'connecting') return
+    bury(id)
+    abandon(id)
+    events.cancelled(id, null)
+    await api.cancel(id).catch(() => {})
+  }
+
   /** Disconnects on request; also abandons an attempt in progress. */
   async function disconnect(id: string): Promise<void> {
     const before = get(id).status
     bury(id)
     set(id, { status: 'offline', phase: null, error: null })
-    if (before === 'connecting') events.failed(id, null)
+    if (before === 'connecting') events.cancelled(id, null)
     else events.gone(id, 'closed')
     // The host is unusable either way, so a failure changes nothing here.
     await api.disconnect(id).catch(() => {})
@@ -185,6 +196,7 @@ export function createConnections(api: ConnectionApi, events: ConnectionEvents) 
       return hosts
     },
     connect,
+    cancel,
     disconnect,
     markLost,
     dispose() {

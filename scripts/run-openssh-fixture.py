@@ -30,13 +30,15 @@ def start_server(root, name, sshd, user, client_key, stack, extra=""):
         port = reservation.getsockname()[1]
 
     config = root / f"{name}.conf"
+    # OpenSSH keeps the first value of a keyword, so overrides go first.
     config.write_text(
+        extra +
         f'Port {port}\nListenAddress 127.0.0.1\nHostKey "{key}"\n'
         f'AuthorizedKeysFile "{client_key}.pub"\nPidFile "{root / name}.pid"\n'
         f"AllowUsers {user}\nStrictModes no\nPasswordAuthentication no\n"
         "KbdInteractiveAuthentication no\nAllowTcpForwarding local\nMaxSessions 3\n"
         + ("UsePAM yes\n" if os.environ.get("GITHUB_ACTIONS") == "true" else "")
-        + "PrintMotd no\nSubsystem sftp internal-sftp\n" + extra,
+        + "PrintMotd no\nSubsystem sftp internal-sftp\n",
         encoding="utf-8",
     )
     subprocess.run([sshd, "-t", "-f", str(config)], check=True)

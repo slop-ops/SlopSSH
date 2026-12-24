@@ -40,7 +40,14 @@
     /** A later value than at mount starts a new shell in this same terminal. */
     restartToken?: number
     /** Replaces the exit notice, e.g. while the host connection is gone. */
-    recovery?: { message: string; detail?: string; action: string; busy?: boolean; run: () => void } | null
+    recovery?: {
+      message: string
+      detail?: string
+      action: string
+      busy?: boolean
+      run: () => void
+      cancel?: () => void
+    } | null
     /** Asked instead of restarting here, for shells that need a connection first. */
     onRestart?: () => void
     onState?: (phase: TerminalState['phase']) => void
@@ -368,6 +375,9 @@
         {#if recovery.detail}<span class="detail">{recovery.detail}</span>{/if}
       </p>
       <button class="btn" onclick={recovery.run} disabled={recovery.busy}>{recovery.action}</button>
+      {#if recovery.cancel}
+        <button class="btn" onclick={recovery.cancel}>{t('shell.actions.cancel')}</button>
+      {/if}
     </div>
   {:else if view.phase === 'exited' && view.exit}
     <div class="notice {view.exit.reason}" role="status">

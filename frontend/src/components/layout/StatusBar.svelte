@@ -33,7 +33,7 @@
     {#if status === 'connected'}
       <button type="button" onclick={() => onDisconnect(host)}>{t('shell.actions.disconnect')}</button>
     {:else if status === 'connecting'}
-      <button type="button" onclick={() => workspace.disconnect(host)}>{t('shell.actions.cancel')}</button>
+      <button type="button" onclick={() => workspace.cancelConnect(host)}>{t('shell.actions.cancel')}</button>
     {:else}
       <button type="button" onclick={connect}>{t(status === 'lost' ? 'shell.actions.reconnect' : 'shell.actions.connect')}</button>
     {/if}

@@ -76,7 +76,7 @@ impl AppState {
         self.port_forward_manager
             .lock()
             .await
-            .end_session(session_id, session.generation());
+            .lose_session(session_id, session.generation());
         if let Some(sftp) = sftp {
             close_sftp(sftp);
         }

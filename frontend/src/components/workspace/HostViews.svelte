@@ -87,7 +87,7 @@
           <p>{t('shell.hosts.offline', { host: workspace.nameOf(host) })}</p>
           {#if status === 'connecting'}
             <p role="status">{t('shell.status.connecting')}</p>
-            <button type="button" class="btn" onclick={() => workspace.disconnect(host)}>{t('shell.actions.cancel')}</button>
+            <button type="button" class="btn" onclick={() => workspace.cancelConnect(host)}>{t('shell.actions.cancel')}</button>
           {:else}
             {#if status === 'failed' && workspace.connections.get(host).error}
               <p class="error" role="alert">{workspace.connections.get(host).error}</p>

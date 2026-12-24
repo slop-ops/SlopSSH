@@ -1,144 +1,212 @@
 <script lang="ts">
-  import { portForwardStart, portForwardStop, portForwardList } from '$lib/api/invoke'
+  import { untrack } from 'svelte'
+  import { onSessionState } from '$lib/api/tools'
+  import { portForwardList, portForwardStart, portForwardStop, type ForwardInfo } from '$lib/api/routes'
   import { t } from '$lib/utils/i18n'
-  import { getCached, setCache } from '$lib/utils/toolCache'
+  import type { ForwardDirection } from '$lib/types'
 
-  let { sessionId }: { sessionId: string } = $props()
+  const REFRESH_MS = 5000
 
-  let forwards: string[] = $state([])
+  let { sessionId, connected = true }: { sessionId: string; connected?: boolean } = $props()
+
+  let forwards: ForwardInfo[] = $state([])
+  let direction = $state<ForwardDirection>('local')
   let bindHost = $state('127.0.0.1')
   let bindPort = $state(8080)
   let targetHost = $state('')
   let targetPort = $state(80)
-  let direction = $state<'local' | 'remote'>('local')
   let error = $state('')
-  let success = $state('')
+  let status = $state('')
+  let busy = $state(false)
+  let confirming = $state(false)
 
+  async function refresh(id = sessionId) {
+    try {
+      const listed = await portForwardList(id)
+      if (id === sessionId) forwards = listed
+    } catch (reason) {
+      error = String(reason)
+    }
+  }
+
+  // The list lives in the backend, so it survives this panel being remounted.
   $effect(() => {
-    if (sessionId) {
-      const cached = getCached<string[]>(`${sessionId}:forwards`)
-      if (cached) {
-        forwards = cached
-      } else {
-        refresh()
-      }
+    const id = sessionId
+    untrack(() => {
+      forwards = []
+      void refresh(id)
+    })
+    const listening = onSessionState(id, () => void refresh(id))
+    // Picks up errors of individual forwarded connections.
+    const timer = setInterval(() => void refresh(id), REFRESH_MS)
+    return () => {
+      clearInterval(timer)
+      void listening.then((unlisten) => unlisten())
     }
   })
 
-  async function refresh() {
-    try {
-      forwards = await portForwardList()
-      setCache(`${sessionId}:forwards`, forwards)
-    } catch (e) {
-      error = String(e)
-    }
+  function isLoopback(host: string) {
+    return /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(host.trim())
   }
 
-  async function startForward() {
+  function validPort(port: number | null, minimum: number) {
+    return typeof port === 'number' && Number.isInteger(port) && port >= minimum && port <= 65535
+  }
+
+  function address(host: string, port: number) {
+    return host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
+  }
+
+  function start(event: SubmitEvent) {
+    event.preventDefault()
     error = ''
-    success = ''
-    if (!targetHost) {
-      error = t('tools.targetRequired')
-      return
-    }
-    try {
-      await portForwardStart(
-        sessionId,
-        bindHost,
-        bindPort,
-        targetHost,
-        targetPort,
-        direction,
-      )
-      success = t('tools.forwardStarted', { direction, bindHost, targetHost, bindPort: String(bindPort), targetPort: String(targetPort) })
-      await refresh()
-      bindPort = bindPort + 1
-    } catch (e) {
-      error = String(e)
+    status = ''
+    if (!bindHost.trim() || !targetHost.trim()) {
+      error = t('routes.hostsRequired')
+    } else if (!validPort(bindPort, 0) || !validPort(targetPort, 1)) {
+      error = t('routes.invalidPort')
+    } else if (!isLoopback(bindHost)) {
+      confirming = true
+    } else {
+      void open(false)
     }
   }
 
-  async function stopForward(id: string) {
+  async function open(allowRemoteAccess: boolean) {
+    confirming = false
+    busy = true
+    try {
+      const forward = await portForwardStart({
+        sessionId,
+        direction,
+        bindHost: bindHost.trim(),
+        bindPort,
+        targetHost: targetHost.trim(),
+        targetPort,
+        allowRemoteAccess,
+      })
+      status = t('routes.listening', { address: address(forward.bind_host, forward.bind_port) })
+    } catch (reason) {
+      error = String(reason)
+    }
+    busy = false
+    await refresh()
+  }
+
+  async function stop(id: string) {
+    error = ''
+    status = ''
+    busy = true
     try {
       await portForwardStop(id)
-      await refresh()
-    } catch (e) {
-      error = String(e)
+    } catch (reason) {
+      error = String(reason)
     }
+    busy = false
+    await refresh()
+  }
+
+  function modal(dialog: HTMLDialogElement) {
+    dialog.showModal()
   }
 </script>
 
 <div class="port-forward-panel">
   <h3>{t('tools.portForwarding')}</h3>
 
-  {#if error}
-    <div class="error">{error}</div>
-  {/if}
-  {#if success}
-    <div class="success">{success}</div>
-  {/if}
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  <p class="success" role="status">{status}</p>
 
-  <div class="forward-form">
-    <div class="form-row">
+  {#if connected}
+    <form class="forward-form" onsubmit={start} novalidate>
       <label>
-        {t('tools.direction')}
+        <span>{t('routes.direction')}</span>
         <select bind:value={direction}>
-          <option value="local">{t('tools.localForward')}</option>
-          <option value="remote">{t('tools.remoteForward')}</option>
+          <option value="local">{t('routes.localForward')}</option>
+          <option value="remote">{t('routes.remoteForward')}</option>
         </select>
       </label>
-    </div>
+      <p class="hint">{direction === 'local' ? t('routes.localHint') : t('routes.remoteHint')}</p>
+      <div class="form-row">
+        <label>
+          <span>{t('routes.listenAddress')}</span>
+          <input type="text" bind:value={bindHost} spellcheck="false" />
+        </label>
+        <label>
+          <span>{t('routes.listenPort')}</span>
+          <input type="number" bind:value={bindPort} min="0" max="65535" />
+        </label>
+      </div>
+      <div class="form-row">
+        <label>
+          <span>{t('routes.targetHost')}</span>
+          <input type="text" bind:value={targetHost} placeholder="localhost" spellcheck="false" />
+        </label>
+        <label>
+          <span>{t('routes.targetPort')}</span>
+          <input type="number" bind:value={targetPort} min="1" max="65535" />
+        </label>
+      </div>
+      <button type="submit" class="primary" disabled={busy}>{t('routes.startForward')}</button>
+    </form>
+  {:else}
+    <p class="hint">{t('routes.notConnected')}</p>
+  {/if}
 
-    <div class="form-row">
-      <label>
-        {t('tools.bindHost')}
-        <input type="text" bind:value={bindHost} placeholder="127.0.0.1" />
-      </label>
-      <label>
-        {t('tools.bindPort')}
-        <input type="number" bind:value={bindPort} />
-      </label>
-    </div>
-
-    <div class="arrow">&#8594;</div>
-
-    <div class="form-row">
-      <label>
-        {t('tools.targetHost')}
-        <input type="text" bind:value={targetHost} placeholder="localhost" />
-      </label>
-      <label>
-        {t('tools.targetPort')}
-        <input type="number" bind:value={targetPort} />
-      </label>
-    </div>
-
-    <button class="btn-primary" onclick={startForward}>{t('tools.startForward')}</button>
-  </div>
-
-  <div class="active-forwards">
-    <h4>{t('tools.activeForwards', { count: String(forwards.length) })}</h4>
-    {#if forwards.length === 0}
-      <p class="empty">{t('tools.noForwards')}</p>
-    {:else}
-      {#each forwards as id}
-        <div class="forward-item">
-          <span class="forward-id">{id}</span>
-          <button class="btn-danger btn-small" onclick={() => stopForward(id)}>{t('tools.stop')}</button>
-        </div>
+  <h4>{t('routes.forwards')}</h4>
+  <p class="hint">{t('routes.stopHint')}</p>
+  {#if forwards.length === 0}
+    <p class="hint">{t('routes.noForwards')}</p>
+  {:else}
+    <ul>
+      {#each forwards as forward (forward.id)}
+        <li class={forward.state}>
+          <div class="details">
+            <code>
+              {forward.direction === 'local' ? '-L' : '-R'}
+              {address(forward.bind_host, forward.bind_port)} → {address(forward.target_host, forward.target_port)}
+            </code>
+            <span class="state">{t(`routes.state_${forward.state}`)}</span>
+            {#if forward.error}<span class="forward-error">{forward.error}</span>{/if}
+          </div>
+          <button
+            disabled={busy}
+            aria-label="{t(forward.state === 'ended' ? 'routes.dismiss' : 'routes.stop')} {address(forward.bind_host, forward.bind_port)}"
+            onclick={() => stop(forward.id)}
+          >
+            {#if forward.state === 'ended'}{t('routes.dismiss')}
+            {:else if forward.state === 'stop_failed'}{t('routes.retryStop')}
+            {:else}{t('routes.stop')}{/if}
+          </button>
+        </li>
       {/each}
-    {/if}
-  </div>
+    </ul>
+  {/if}
 </div>
 
+{#if confirming}
+  <dialog
+    {@attach modal}
+    aria-labelledby="expose-title"
+    aria-describedby="expose-text"
+    oncancel={() => (confirming = false)}
+  >
+    <h3 id="expose-title">{t('routes.exposeTitle')}</h3>
+    <p id="expose-text">
+      {t(direction === 'local' ? 'routes.exposeLocal' : 'routes.exposeRemote', {
+        address: address(bindHost.trim(), bindPort),
+      })}
+    </p>
+    <div class="actions">
+      <button onclick={() => (confirming = false)}>{t('common.cancel')}</button>
+      <button class="primary" onclick={() => open(true)}>{t('routes.exposeConfirm')}</button>
+    </div>
+  </dialog>
+{/if}
+
 <style>
-  .port-forward-panel {
-    padding: 12px;
-  }
-  h3 {
-    margin: 0 0 12px 0;
-    color: var(--text-primary);
-  }
+  .port-forward-panel { padding: 12px; overflow: auto; }
+  h3, h4 { margin: 0 0 8px; color: var(--text-primary); }
   .forward-form {
     display: flex;
     flex-direction: column;
@@ -148,11 +216,7 @@
     border-radius: 6px;
     margin-bottom: 16px;
   }
-  .form-row {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-  }
+  .form-row { display: flex; gap: 12px; }
   label {
     display: flex;
     flex-direction: column;
@@ -160,75 +224,57 @@
     font-size: 12px;
     color: var(--text-secondary);
     flex: 1;
+    min-width: 0;
   }
   input, select {
     padding: 6px 8px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-primary);
     border-radius: 4px;
     background: var(--bg-primary);
     color: var(--text-primary);
     font-size: 13px;
   }
-  .arrow {
-    text-align: center;
-    color: var(--text-secondary);
-    font-size: 18px;
+  input:focus-visible, select:focus-visible, button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
-  .btn-primary {
-    padding: 8px 16px;
-    background: var(--accent);
-    color: white;
-    border: none;
+  .hint { margin: 0 0 8px; color: var(--text-secondary); font-size: 12px; }
+  button {
+    padding: 6px 12px;
+    border: 1px solid var(--border-primary);
     border-radius: 4px;
-    cursor: pointer;
-    font-size: 13px;
-  }
-  .btn-primary:hover {
-    opacity: 0.9;
-  }
-  .btn-danger {
-    background: var(--error);
-  }
-  .btn-small {
-    padding: 4px 8px;
-    font-size: 11px;
-  }
-  .active-forwards h4 {
-    margin: 0 0 8px 0;
+    background: var(--bg-primary);
     color: var(--text-primary);
+    cursor: pointer;
   }
-  .empty {
-    color: var(--text-secondary);
-    font-size: 13px;
-  }
-  .forward-item {
+  button.primary { background: color-mix(in srgb, var(--accent) 85%, black); border-color: var(--accent); color: white; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  li {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     padding: 6px 8px;
+    margin-bottom: 4px;
     background: var(--bg-secondary);
     border-radius: 4px;
-    margin-bottom: 4px;
   }
-  .forward-id {
-    font-family: monospace;
-    font-size: 12px;
+  .details { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  code { color: var(--text-primary); }
+  .state { font-size: 11px; color: var(--text-secondary); }
+  li.ended code { color: var(--text-secondary); }
+  .forward-error, li.stop_failed .state, .error { color: var(--error); font-size: 12px; }
+  .success { margin: 0 0 8px; color: var(--success); font-size: 13px; }
+  .success:empty { margin: 0; }
+  dialog {
+    max-width: min(28rem, 90vw);
+    padding: 1.25rem;
     color: var(--text-primary);
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: 0.75rem;
   }
-  .error {
-    color: var(--error);
-    font-size: 13px;
-    padding: 8px;
-    background: rgba(255, 0, 0, 0.1);
-    border-radius: 4px;
-    margin-bottom: 8px;
-  }
-  .success {
-    color: #4caf50;
-    font-size: 13px;
-    padding: 8px;
-    background: rgba(76, 175, 80, 0.1);
-    border-radius: 4px;
-    margin-bottom: 8px;
-  }
+  dialog::backdrop { background: rgb(0 0 0 / 65%); }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

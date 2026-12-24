@@ -33,7 +33,7 @@ pub use snippet_cmds::{create_snippet, delete_snippet, list_snippets, update_sni
 pub use ssh_cmds::*;
 pub use system_cmds::{
     check_for_updates, detect_editors, get_settings, get_version, list_system_fonts,
-    open_in_editor, save_settings, update_tray_tooltip,
+    open_in_editor, save_settings, update_tray_tooltip, x11_available,
 };
 pub use tab_state_cmds::*;
 pub use tools_cmds::*;

@@ -12,7 +12,6 @@ import { t } from '$lib/utils/i18n'
 import {
   createConnections,
   type ConnectionApi,
-  type ConnectionEvents,
   type HostStatus,
 } from './connections.svelte'
 import { cdCommand, hostAddress, profileName, uniqueTitle } from './labels'
@@ -35,10 +34,11 @@ export interface WorkspaceOptions {
     openSftp(id: string): Promise<void>
   }
   profile(id: string): SessionInfo | undefined
-  askPassword: ConnectionEvents['askPassword']
   /** Read out by screen readers. */
   announce?: (message: string) => void
   warn?: (message: string) => void
+  /** Something to tell that is not a problem. */
+  notify?: (message: string) => void
   /** A connection ended: drop anything cached for it. */
   hostGone?: (id: string) => void
   /** Types a command into a running terminal. */
@@ -84,7 +84,6 @@ export function createWorkspace(options: WorkspaceOptions) {
   }
 
   const connections = createConnections(api, {
-    askPassword: options.askPassword,
     connecting: (id) => announce(t('shell.announce.connecting', { host: nameOf(id) })),
     connected(id) {
       announce(t('shell.announce.connected', { host: nameOf(id) }))
@@ -99,9 +98,14 @@ export function createWorkspace(options: WorkspaceOptions) {
       options.hostGone?.(id)
       announce(t(`shell.announce.${reason}`, { host: nameOf(id) }))
     },
-    failed(id, error) {
+    failed(id) {
       forget(leavesOf(id))
-      announce(t(error === null ? 'shell.announce.cancelled' : 'shell.announce.failed', { host: nameOf(id) }))
+      announce(t('shell.announce.failed', { host: nameOf(id) }))
+    },
+    cancelled(id, reason) {
+      forget(leavesOf(id))
+      announce(t('shell.announce.cancelled', { host: nameOf(id) }))
+      if (reason) options.notify?.(reason)
     },
   })
 
@@ -212,7 +216,7 @@ export function createWorkspace(options: WorkspaceOptions) {
       const rest = leavesOf(profileId)
       // Closing the pane that asked for a connection abandons the attempt.
       if (waiting.has(profileId) && statusOf(profileId) === 'connecting' && !rest.some((leaf) => wanted.has(leaf.id))) {
-        void connections.disconnect(profileId)
+        void connections.cancel(profileId)
       } else if (!rest.length && statusOf(profileId) === 'connected') {
         // Transfers, SFTP and forwards may still use it, so it stays up until disconnected.
         announce(t('shell.announce.stillConnected', { host: nameOf(profileId) }))
@@ -313,9 +317,11 @@ export function createWorkspace(options: WorkspaceOptions) {
   /** Mounts the view for the shown host once it is connected. */
   function keepMounted() {
     const host = viewHost()
-    if (!host || statusOf(host) !== 'connected') return
-    if (view === 'files') openedFiles.add(host)
-    else if (view === 'tools') openedTools.add(host)
+    if (!host) return
+    const status = statusOf(host)
+    if (view === 'files' && status === 'connected') openedFiles.add(host)
+    // Tools also open after a loss: forwards that ended are listed there.
+    else if (view === 'tools' && (status === 'connected' || status === 'lost')) openedTools.add(host)
   }
 
   function requestFiles(profileId: string, kind: FileRequest['kind'], path: string) {
@@ -348,6 +354,7 @@ export function createWorkspace(options: WorkspaceOptions) {
     connectHost,
     requestLeaf,
     disconnect: (profileId: string) => connections.disconnect(profileId),
+    cancelConnect: (profileId: string) => connections.cancel(profileId),
     openLocal,
     openHost,
     showHost,

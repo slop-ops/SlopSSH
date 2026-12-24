@@ -7,17 +7,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use russh_sftp::client::SftpSession;
-use slopssh_core::file_transfer::engine::TransferEngine;
+use slopssh_core::file_transfer::engine::{NewTransfer, TransferEngine};
 use slopssh_core::file_transfer::progress::{
     ConflictResolution, TransferDirection, TransferRequest, TransferStatus,
 };
+use slopssh_core::file_transfer::sftp::SshConnector;
 use slopssh_core::session::{AuthType, info::SessionInfo};
 use slopssh_core::ssh::auth::AuthMethod;
-use slopssh_core::ssh::channel::ShellChannel;
 use slopssh_core::ssh::connection::{ConnectionOptions, HostKeyDecision, HostKeyPrompt};
-use slopssh_core::ssh::session_manager::SessionManager;
-use tokio::sync::{Mutex, mpsc};
+use slopssh_core::ssh::session_manager::{SessionManager, ShellRegistry};
+use tokio::sync::mpsc;
 
 /// A disposable loopback server.
 pub struct Server {
@@ -31,17 +30,19 @@ pub struct Server {
 pub struct Connection {
     manager: SessionManager,
     id: String,
+    next_shell: std::cell::Cell<u32>,
 }
 
 pub struct Terminal {
-    channel: ShellChannel,
+    shells: ShellRegistry,
+    session_id: String,
+    channel_id: String,
     pub output: mpsc::UnboundedReceiver<Vec<u8>>,
-    reader: tokio::task::JoinHandle<()>,
 }
 
 pub struct Files {
     engine: TransferEngine,
-    sftp: Arc<Mutex<Option<SftpSession>>>,
+    connector: Arc<SshConnector>,
 }
 
 impl Connection {
@@ -78,42 +79,62 @@ impl Connection {
         Ok(Self {
             manager,
             id: result.session_id,
+            next_shell: Default::default(),
         })
     }
 
     pub async fn terminal(&self) -> Result<Terminal> {
-        let (handle, _) = self.manager.get_shell_params(&self.id)?;
-        let channel = ShellChannel::open(&handle, 80, 24).await?;
+        let number = self.next_shell.get();
+        self.next_shell.set(number + 1);
+        let channel_id = format!("bench-{number}");
+        let shells = self.manager.shells();
         let (sender, output) = mpsc::unbounded_channel();
-        let reader = channel.spawn_read_loop(move |data| {
-            let _ = sender.send(data);
-        });
+        let (acknowledge, acknowledged) = (shells.clone(), channel_id.clone());
+        self.manager
+            .prepare_shell(&self.id, &channel_id, 80, 24)?
+            .open(
+                move |data| {
+                    let bytes = data.len();
+                    let _ = sender.send(data);
+                    // Stands in for the frontend, so flow control never pauses.
+                    acknowledge.acknowledge(&acknowledged, bytes);
+                },
+                |_| {},
+            )
+            .await?;
         Ok(Terminal {
-            channel,
+            shells,
+            session_id: self.id.clone(),
+            channel_id,
             output,
-            reader,
         })
     }
 
-    pub async fn files(&self) -> Result<Files> {
-        let channel = self.manager.open_sftp_channel(&self.id).await?;
-        let sftp = SftpSession::new(channel.into_stream()).await?;
+    pub fn files(&self) -> Result<Files> {
+        let transport = self.manager.transport(&self.id)?;
+        let connector = SshConnector::new(move || {
+            let transport = transport.clone();
+            async move { Some(transport) }
+        });
         Ok(Files {
             engine: TransferEngine::new(),
-            sftp: Arc::new(Mutex::new(Some(sftp))),
+            connector: Arc::new(connector),
         })
     }
 }
 
 impl Terminal {
-    pub async fn write(&self, data: &[u8]) -> Result<()> {
-        Ok(self.channel.write(data).await?)
+    /// Queues input, as the app's write command does.
+    pub fn write(&self, data: &[u8]) -> Result<()> {
+        Ok(self
+            .shells
+            .write(&self.session_id, &self.channel_id, data.to_vec())?)
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        self.reader.abort();
+        self.shells.close(&self.session_id, &self.channel_id);
     }
 }
 
@@ -130,34 +151,36 @@ impl Files {
 
     async fn transfer(&self, direction: TransferDirection, from: &Path, to: &Path) -> Result<()> {
         let id = uuid::Uuid::new_v4().to_string();
-        // Loopback: a remote source is also a file on this machine.
+        // Loopback: both ends are files on this machine. Every run creates the
+        // destination, so the overwrite question never arises.
+        if to.exists() {
+            std::fs::remove_file(to)?;
+        }
         let file_size = std::fs::metadata(from)?.len();
         let request = TransferRequest {
             id: id.clone(),
             session_id: "benchmark".into(),
-            direction: direction.clone(),
+            direction,
             source_path: from.display().to_string(),
             dest_path: to.display().to_string(),
             file_size,
-            conflict_resolution: ConflictResolution::Overwrite,
+            conflict_resolution: ConflictResolution::Prompt,
+            expected: None,
         };
-        match direction {
-            TransferDirection::Upload => {
-                self.engine
-                    .spawn_upload(request, self.sftp.clone(), |_| {})
-                    .await
-            }
-            TransferDirection::Download => {
-                self.engine
-                    .spawn_download(request, self.sftp.clone(), |_| {})
-                    .await
-            }
-        }
+        self.engine
+            .enqueue(NewTransfer {
+                request,
+                host: "loopback".into(),
+                connector: self.connector.clone(),
+                observer: Arc::new(|_| {}),
+                temporary_source: false,
+            })
+            .await?;
         let wait = async {
             loop {
                 if let Some(progress) = self.engine.get_progress(&id).await {
                     match progress.status {
-                        TransferStatus::Completed => return Ok(()),
+                        TransferStatus::Committed => return Ok(()),
                         TransferStatus::Failed | TransferStatus::Cancelled => {
                             bail!("transfer failed: {:?}", progress.error)
                         }

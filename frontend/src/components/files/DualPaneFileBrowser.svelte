@@ -1,130 +1,177 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import FilePane from './FilePane.svelte'
   import FileEditor from './FileEditor.svelte'
-  import * as api from '$lib/api/invoke'
-  import { t } from '$lib/utils/i18n'
+  import ConflictDialog from './ConflictDialog.svelte'
+  import * as files from '$lib/api/files'
+  import { decide } from '$lib/files/conflicts'
+  import { toBase64, type PaneDrag } from '$lib/files/drag'
+  import { getBuffer, openBuffer } from '$lib/stores/editors.svelte'
+  import { showToast } from '$lib/stores/toast.svelte'
+  import { onCommitted, startTransferStore } from '$lib/stores/transfers.svelte'
+  import { parentPath } from '$lib/files/paths'
   import type { FileItem } from '$lib/types'
+  import { t } from '$lib/utils/i18n'
 
-  let { sessionId }: { sessionId: string } = $props()
+  let {
+    sessionId,
+    requestedPath,
+    requestedFile,
+    onOpenTerminal,
+  }: {
+    sessionId: string
+    /** A remote directory another view asked to show. */
+    requestedPath?: string
+    /** A remote file another view asked to edit; a new object asks again. */
+    requestedFile?: { path: string }
+    onOpenTerminal?: (sessionId: string, dir: string) => void
+  } = $props()
 
-  let remotePane: any = $state()
-  let localPane: any = $state()
+  /** Dropped files are held in memory on the way to the backend. */
+  const MAX_DROPPED = 100 * 1024 * 1024
+
+  let remotePane = $state<FilePane>()
+  let localPane = $state<FilePane>()
+  let conflicts = $state<ConflictDialog>()
   let isDualPane = $state(true)
-  let editingFilePath = $state<string | null>(null)
-  let statusMessage = $state('')
+  // Reopens a buffer that outlived an earlier instance of this view.
+  // svelte-ignore state_referenced_locally
+  let editing = $state(Boolean(getBuffer(sessionId)))
 
-  async function handleTransferFromLocalToRemote(item: FileItem, targetRemoteDir: string) {
-    statusMessage = `Uploading ${item.name}...`
-    const sep = targetRemoteDir.endsWith('/') ? '' : '/'
-    const destPath = `${targetRemoteDir}${sep}${item.name}`
+  startTransferStore()
+
+  $effect(() =>
+    onCommitted((transfer) => {
+      if (transfer.session_id !== sessionId) return
+      const download = transfer.direction === 'Download'
+      const pane = download ? localPane : remotePane
+      if (pane && parentPath(transfer.dest_path ?? '', download) === pane.getCurrentPath()) pane.refresh()
+    })
+  )
+
+  interface Item {
+    name: string
+    size: number
+    start: (spec: Omit<files.TransferSpec, 'sourcePath'>) => Promise<void>
+  }
+
+  /** Asks about existing destinations, then queues what the user confirmed. */
+  async function queue(direction: files.Direction, destDir: string, items: Item[]) {
+    if (items.length === 0) return
     try {
-      await api.transferUpload(
-        crypto.randomUUID(),
-        sessionId,
-        item.path,
-        destPath,
-        item.size
+      const existing = await files.transferInspect(sessionId, direction, destDir, items.map((item) => item.name))
+      const decisions = await decide(items, existing, async (item, found, remaining) =>
+        (await conflicts?.ask(item.name, found, remaining)) ?? null
       )
-      statusMessage = `Upload complete: ${item.name}`
-      setTimeout(() => { statusMessage = '' }, 3000)
-      remotePane?.loadDir(targetRemoteDir)
+      for (const { item, policy, expected } of decisions ?? []) {
+        await item.start({
+          id: crypto.randomUUID(),
+          sessionId,
+          direction,
+          destDir,
+          name: item.name,
+          policy,
+          expected,
+        })
+      }
     } catch (e) {
-      statusMessage = `Upload failed: ${e}`
+      showToast(String(e), 'error', 8000)
     }
   }
 
-  async function handleTransferFromRemoteToLocal(item: FileItem, targetLocalDir: string) {
-    statusMessage = `Downloading ${item.name}...`
-    const sep = targetLocalDir.endsWith('/') ? '' : '/'
-    const destPath = `${targetLocalDir}${sep}${item.name}`
-    try {
-      await api.transferDownload(
-        crypto.randomUUID(),
-        sessionId,
-        item.path,
-        destPath,
-        item.size
-      )
-      statusMessage = `Download complete: ${item.name}`
-      setTimeout(() => { statusMessage = '' }, 3000)
-      localPane?.loadDir(targetLocalDir)
-    } catch (e) {
-      statusMessage = `Download failed: ${e}`
-    }
+  function transfer(direction: files.Direction, selection: FileItem[], destDir: string | undefined) {
+    if (!destDir) return
+    const only = selection.filter((item) => !item.isDir && !item.linkIsDir)
+    if (only.length < selection.length) showToast(t('fileOps.foldersUnsupported'), 'warning')
+    queue(
+      direction,
+      destDir,
+      only.map((item) => ({
+        name: item.name,
+        size: item.size,
+        start: (spec) => files.transferEnqueue({ ...spec, sourcePath: item.path }),
+      }))
+    )
   }
 
-  function handleQuickUpload() {
-    const selected = localPane?.getSelectedFile()
-    if (!selected) {
-      alert('Select a file in the Local pane first to upload')
-      return
-    }
-    const remoteDir = remotePane?.getCurrentPath() || '/'
-    handleTransferFromLocalToRemote(selected, remoteDir)
+  function upload(selection: FileItem[], destDir = remotePane?.getCurrentPath()) {
+    transfer('upload', selection, destDir)
   }
 
-  function handleQuickDownload() {
-    const selected = remotePane?.getSelectedFile()
-    if (!selected) {
-      alert('Select a file in the Remote pane first to download')
-      return
-    }
-    const localDir = localPane?.getCurrentPath() || '/'
-    handleTransferFromRemoteToLocal(selected, localDir)
+  function download(selection: FileItem[], destDir = localPane?.getCurrentPath()) {
+    if (!localPane) showToast(t('fileOps.showLocalPane'), 'info')
+    else transfer('download', selection, destDir)
   }
 
-  function handleRemoteFileOpen(file: FileItem) {
-    editingFilePath = file.path
+  function paneDrop(drag: PaneDrag, destDir: string) {
+    if (drag.mode === 'local') upload(drag.items, destDir)
+    else if (drag.sessionId === sessionId) download(drag.items, destDir)
+  }
+
+  function uploadDropped(dropped: File[], destDir: string) {
+    const small = dropped.filter((file) => file.size <= MAX_DROPPED)
+    if (small.length < dropped.length) showToast(t('fileOps.dropTooLarge'), 'warning', 8000)
+    queue(
+      'upload',
+      destDir,
+      small.map((file) => ({
+        name: file.name,
+        size: file.size,
+        start: async (spec) => {
+          // A dropped folder cannot be read and fails here.
+          const data = toBase64(new Uint8Array(await file.arrayBuffer()))
+          await files.transferUploadDropped({ ...spec, sourcePath: '' }, data)
+        },
+      }))
+    )
+  }
+
+  function quick(direction: files.Direction) {
+    const pane = direction === 'upload' ? localPane : remotePane
+    const selected = pane?.getSelected() ?? []
+    if (selected.length === 0) showToast(t('fileOps.selectFirst'), 'info')
+    else if (direction === 'upload') upload(selected)
+    else download(selected)
+  }
+
+  $effect(() => {
+    const file = requestedFile
+    if (file) untrack(() => openFile(file))
+  })
+
+  function openFile(file: { path: string }) {
+    if (openBuffer(sessionId, file.path)) editing = true
+    else {
+      editing = true
+      showToast(t('fileOps.finishEditing'), 'warning')
+    }
   }
 </script>
 
-<div class="dual-pane-browser" role="region" aria-label="SFTP File Browser">
+<div class="dual-pane-browser" role="region" aria-label={t('toolbar.fileBrowser')}>
   <!-- Top Toolbar -->
   <div class="browser-top-bar">
     <div class="view-toggle-group">
-      <button
-        type="button"
-        class="toggle-btn"
-        class:active={isDualPane}
-        onclick={() => (isDualPane = true)}
-        title="Dual-Pane Mode (Remote on Left, Local on Right)"
-      >
-        <span class="btn-icon">&#x25A4;</span> Dual-Pane
+      <button type="button" class="toggle-btn" class:active={isDualPane} aria-pressed={isDualPane} onclick={() => (isDualPane = true)}>
+        <span class="btn-icon">&#x25A4;</span> {t('fileOps.dualPane')}
       </button>
-      <button
-        type="button"
-        class="toggle-btn"
-        class:active={!isDualPane}
-        onclick={() => (isDualPane = false)}
-        title="Single-Pane Mode (Remote Only)"
-      >
-        <span class="btn-icon">&#x25A1;</span> Remote Only
+      <button type="button" class="toggle-btn" class:active={!isDualPane} aria-pressed={!isDualPane} onclick={() => (isDualPane = false)}>
+        <span class="btn-icon">&#x25A1;</span> {t('fileOps.remoteOnly')}
       </button>
     </div>
-
-    {#if statusMessage}
-      <span class="status-msg">{statusMessage}</span>
-    {/if}
 
     <div class="spacer"></div>
 
     <div class="transfer-actions">
+      {#if getBuffer(sessionId) && !editing}
+        <button type="button" class="transfer-btn" onclick={() => (editing = true)}>{t('fileOps.resumeEditing')}</button>
+      {/if}
       {#if isDualPane}
-        <button
-          type="button"
-          class="transfer-btn upload-btn"
-          onclick={handleQuickUpload}
-          title="Upload selected local file to remote directory"
-        >
-          <span>&#x2190; Upload</span>
+        <button type="button" class="transfer-btn upload-btn" onclick={() => quick('upload')}>
+          <span>&#x2190; {t('fileOps.upload')}</span>
         </button>
-        <button
-          type="button"
-          class="transfer-btn download-btn"
-          onclick={handleQuickDownload}
-          title="Download selected remote file to local directory"
-        >
-          <span>Download &#x2192;</span>
+        <button type="button" class="transfer-btn download-btn" onclick={() => quick('download')}>
+          <span>{t('fileOps.download')} &#x2192;</span>
         </button>
       {/if}
     </div>
@@ -138,58 +185,46 @@
         bind:this={remotePane}
         mode="remote"
         {sessionId}
-        title="Remote Server (SFTP)"
-        onFileOpen={handleRemoteFileOpen}
-        onTransferRequest={(item, targetDir) => handleTransferFromRemoteToLocal(item, targetDir)}
+        title={t('fileOps.remoteTitle')}
+        {requestedPath}
+        {onOpenTerminal}
+        onFileOpen={openFile}
+        onTransfer={isDualPane ? (items) => download(items) : undefined}
+        onPaneDrop={paneDrop}
+        onDropFiles={uploadDropped}
       />
     </div>
 
     <!-- Right: Local Filesystem Pane -->
     {#if isDualPane}
-      <div class="center-transfer-divider">
-        <button
-          type="button"
-          class="divider-action-btn"
-          onclick={handleQuickUpload}
-          title="Upload selected Local file to Remote (Left)"
-        >
-          &#x2190;
-        </button>
-        <button
-          type="button"
-          class="divider-action-btn"
-          onclick={handleQuickDownload}
-          title="Download selected Remote file to Local (Right)"
-        >
-          &#x2192;
-        </button>
-      </div>
-
       <div class="pane-column local-column">
         <FilePane
           bind:this={localPane}
           mode="local"
-          title="Local Filesystem"
-          onTransferRequest={(item, targetDir) => handleTransferFromLocalToRemote(item, targetDir)}
+          title={t('fileOps.localTitle')}
+          onTransfer={(items) => upload(items)}
+          onPaneDrop={paneDrop}
         />
       </div>
     {/if}
   </div>
+
+  {#if editing}
+    <FileEditor
+      {sessionId}
+      onclose={() => {
+        editing = false
+        remotePane?.refresh()
+      }}
+    />
+  {/if}
 </div>
 
-{#if editingFilePath}
-  <FileEditor
-    {sessionId}
-    filePath={editingFilePath}
-    onclose={() => {
-      editingFilePath = null
-      remotePane?.loadDir(remotePane?.getCurrentPath())
-    }}
-  />
-{/if}
+<ConflictDialog bind:this={conflicts} />
 
 <style>
   .dual-pane-browser {
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -239,22 +274,13 @@
   }
 
   .toggle-btn.active {
-    background: var(--accent-primary, #6366f1);
-    color: #ffffff;
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 
   .btn-icon {
     font-size: 12px;
     line-height: 1;
-  }
-
-  .status-msg {
-    font-size: 11px;
-    color: #10b981;
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.25);
-    padding: 2px 8px;
-    border-radius: 4px;
   }
 
   .spacer {
@@ -281,25 +307,25 @@
   }
 
   .upload-btn {
-    background: rgba(16, 185, 129, 0.15);
-    color: #10b981;
+    background: transparent;
+    color: var(--success);
     border-color: rgba(16, 185, 129, 0.3);
   }
 
   .upload-btn:hover {
-    background: #10b981;
-    color: #ffffff;
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 
   .download-btn {
-    background: rgba(59, 130, 246, 0.15);
-    color: #3b82f6;
+    background: transparent;
+    color: var(--accent-text);
     border-color: rgba(59, 130, 246, 0.3);
   }
 
   .download-btn:hover {
-    background: #3b82f6;
-    color: #ffffff;
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 
   .panes-container {
@@ -317,36 +343,8 @@
     height: 100%;
     display: flex;
   }
-
-  .center-transfer-divider {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    width: 28px;
-    flex-shrink: 0;
-  }
-
-  .divider-action-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 4px;
-    background: var(--bg-secondary, #1a1e27);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
-    color: var(--text-secondary, #94a3b8);
-    cursor: pointer;
-    font-size: 13px;
-    transition: all 0.15s ease;
-  }
-
-  .divider-action-btn:hover {
-    background: var(--accent-primary, #6366f1);
-    color: #ffffff;
-    border-color: var(--accent-primary, #6366f1);
-    transform: scale(1.08);
+  .toggle-btn:focus-visible,
+  .transfer-btn:focus-visible {
+    outline: 2px solid var(--accent, #6366f1);
   }
 </style>

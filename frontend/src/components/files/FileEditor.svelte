@@ -1,297 +1,217 @@
 <script lang="ts">
-  import * as api from '$lib/api/invoke'
+  import { tick } from 'svelte'
+  import Modal from './Modal.svelte'
+  import { closeBuffer, getBuffer, isDirty, load, save } from '$lib/stores/editors.svelte'
+  import { baseName } from '$lib/files/paths'
   import { t } from '$lib/utils/i18n'
-  import ConfirmDialog from '../common/ConfirmDialog.svelte'
 
-  let {
-    sessionId,
-    filePath,
-    onclose,
-  }: {
-    sessionId: string
-    filePath: string
-    onclose: () => void
-  } = $props()
+  /**
+   * Covers the file browser rather than the whole window, so that reconnecting
+   * stays possible while there are unsaved changes.
+   */
+  let { sessionId, onclose }: { sessionId: string; onclose: () => void } = $props()
 
-  let content = $state('')
-  let originalContent = $state('')
-  let loading = $state(true)
-  let saving = $state(false)
-  let error = $state('')
-  let modified = $state(false)
-  let showDiscardConfirm = $state(false)
-  let fileName = $derived(filePath.split('/').pop() || 'file')
-
-  const MAX_FILE_SIZE = 10 * 1024 * 1024
+  let buffer = $derived(getBuffer(sessionId))
+  let dirty = $derived(buffer ? isDirty(buffer) : false)
+  let textarea = $state<HTMLTextAreaElement>()
+  let confirm = $state<'close' | 'reload' | null>(null)
 
   $effect(() => {
-    loadFile()
+    if (textarea) tick().then(() => textarea?.focus())
   })
 
-  async function loadFile() {
-    loading = true
-    error = ''
-    try {
-      const stat = await api.sftpStat(sessionId, filePath) as unknown as { attributes: { size: number } } | null
-      const fileSize = stat?.attributes?.size ?? 0
-      if (fileSize > MAX_FILE_SIZE) {
-        const sizeMB = (fileSize / (1024 * 1024)).toFixed(1)
-        error = `${t('files.fileTooLarge') || 'File too large to edit'} (${sizeMB} MB)`
-        loading = false
-        return
-      }
-      const base64 = await api.sftpReadFile(sessionId, filePath)
-      const decoded = decodeUtf8Base64(base64)
-      content = decoded
-      originalContent = decoded
-      modified = false
-    } catch (e) {
-      error = String(e)
-    } finally {
-      loading = false
-    }
-  }
-
-  function decodeUtf8Base64(b64: string): string {
-    const binary = atob(b64)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i)
-    }
-    return new TextDecoder().decode(bytes)
-  }
-
-  function encodeUtf8Base64(str: string): string {
-    const bytes = new TextEncoder().encode(str)
-    let binary = ''
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i])
-    }
-    return btoa(binary)
-  }
-
-  async function saveFile() {
-    saving = true
-    error = ''
-    try {
-      const base64 = encodeUtf8Base64(content)
-      await api.sftpWriteFile(sessionId, filePath, base64)
-      modified = false
-    } catch (e) {
-      error = String(e)
-    } finally {
-      saving = false
-    }
-  }
-
-  function handleInput() {
-    modified = content !== originalContent
-  }
-
-  async function handleClose() {
-    if (modified) {
-      showDiscardConfirm = true
-      return
-    }
+  function close() {
+    closeBuffer(sessionId)
     onclose()
   }
 
-  function handleKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-      e.preventDefault()
-      if (modified) saveFile()
-    }
-    if (e.key === 'Escape') {
-      handleClose()
+  function requestClose() {
+    if (dirty) confirm = 'close'
+    else close()
+  }
+
+  function requestReload() {
+    if (dirty) confirm = 'reload'
+    else load(sessionId)
+  }
+
+  function discard() {
+    const action = confirm
+    confirm = null
+    if (action === 'close') close()
+    else load(sessionId)
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault()
+      if (dirty) save(sessionId, 'check')
     }
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
-
-<div class="backdrop" onclick={(e) => { if (e.target === e.currentTarget) handleClose() }} onkeydown={(e) => { if (e.key === 'Escape') handleClose() }} role="none">
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="File editor">
-    <div class="dialog-header">
-      <h3>Edit: {fileName}</h3>
-      <button class="close-btn" onclick={handleClose}>x</button>
-    </div>
-
-    <div class="editor-container">
-      {#if loading}
-        <div class="loading">{t('files.loadFile')}</div>
-      {:else}
-        {#if error}
-          <div class="error">{error}</div>
-        {/if}
-        <div class="toolbar">
-          <span class="filename">{filePath}</span>
-          <div class="toolbar-actions">
-            {#if modified}
-              <span class="modified">{t('files.modified')}</span>
-            {/if}
-            <button class="save-btn" onclick={() => saveFile()} disabled={!modified || saving}>
-              {saving ? t('files.saving') : t('files.saveCtrl')}
-            </button>
-          </div>
-        </div>
-        <textarea
-          class="editor"
-          bind:value={content}
-          oninput={handleInput}
-          spellcheck="false"
-        ></textarea>
+{#if buffer}
+  <section class="editor-panel" aria-label={t('fileOps.editorLabel', { name: baseName(buffer.path, false) })}>
+    <header>
+      <span class="path" title={buffer.path}>{buffer.path}</span>
+      {#if buffer.document?.linkTarget}
+        <span class="note">→ {buffer.document.linkTarget}</span>
       {/if}
-    </div>
-  </div>
-</div>
+      {#if buffer.document}
+        <span class="note">
+          {buffer.document.format.encoding} · {buffer.document.format.lineEnding}
+        </span>
+      {/if}
+      {#if dirty}
+        <span class="dirty">{t('files.modified')}</span>
+      {/if}
+      <span class="spacer"></span>
+      {#if buffer.document}
+        <button type="button" class="primary" disabled={!dirty || buffer.saving} onclick={() => save(sessionId, 'check')}>
+          {buffer.saving ? t('files.saving') : t('files.saveCtrl')}
+        </button>
+      {/if}
+      <button type="button" disabled={buffer.loading} onclick={requestReload}>{t('fileOps.reload')}</button>
+      <button type="button" onclick={requestClose}>{t('common.close')}</button>
+    </header>
 
-<ConfirmDialog
-  bind:open={showDiscardConfirm}
-  title={t('files.unsaved') || 'Unsaved Changes'}
-  message={t('files.unsaved') || 'You have unsaved changes. Discard them and close?'}
-  confirmLabel={t('files.discard') || 'Discard'}
-  isDanger={true}
-  onconfirm={() => onclose()}
-/>
+    {#if buffer.error}
+      <div class="banner error" role="alert">{buffer.error}</div>
+    {/if}
+    {#if buffer.conflict}
+      <div class="banner conflict" role="alert">
+        <span>{buffer.conflict.current ? t('fileOps.conflictChanged') : t('fileOps.conflictDeleted')}</span>
+        {#if buffer.conflict.current}
+          <button type="button" onclick={requestReload}>{t('fileOps.reload')}</button>
+        {/if}
+        <button type="button" disabled={buffer.saving} onclick={() => save(sessionId, 'overwrite')}>
+          {t('fileOps.overwrite')}
+        </button>
+        <button type="button" disabled={buffer.saving} onclick={() => save(sessionId, 'copy')}>
+          {t('fileOps.saveCopy')}
+        </button>
+      </div>
+    {/if}
+
+    {#if buffer.loading}
+      <div class="loading">{t('files.loadFile')}</div>
+    {:else if buffer.document}
+      <textarea
+        bind:this={textarea}
+        bind:value={buffer.text}
+        onkeydown={handleKeydown}
+        aria-label={t('fileOps.editorContent')}
+        spellcheck="false"
+        wrap="off"
+      ></textarea>
+    {/if}
+  </section>
+{/if}
+
+{#if confirm}
+  <Modal label={t('fileOps.discardTitle')} onclose={() => (confirm = null)}>
+    <h3>{t('fileOps.discardTitle')}</h3>
+    <p>{t('fileOps.discardMessage', { name: buffer?.path ?? '' })}</p>
+    <div class="actions">
+      <button type="button" data-autofocus onclick={() => (confirm = null)}>{t('fileOps.keepEditing')}</button>
+      <button type="button" class="danger" onclick={discard}>{t('fileOps.discard')}</button>
+    </div>
+  </Modal>
+{/if}
 
 <style>
-  .backdrop {
-    position: fixed;
+  .editor-panel {
+    position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.6);
+    z-index: 20;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .dialog {
+    flex-direction: column;
     background: var(--bg-tertiary);
-    border: 1px solid var(--border-primary);
-    border-radius: 8px;
-    width: 90%;
-    max-width: 800px;
-    max-height: 80vh;
-    display: flex;
-    flex-direction: column;
-    box-shadow: var(--shadow-lg);
   }
 
-  .dialog-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border-primary);
-  }
-
-  .dialog-header h3 {
-    margin: 0;
-    font-size: 14px;
-    color: var(--text-primary);
-    font-weight: 600;
-  }
-
-  .close-btn {
-    background: none;
-    border: none;
-    color: var(--text-tertiary);
-    cursor: pointer;
-    font-size: 14px;
-    padding: 4px 8px;
-    border-radius: 4px;
-  }
-
-  .close-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  .editor-container {
-    display: flex;
-    flex-direction: column;
-    height: 60vh;
-    min-height: 400px;
-  }
-
-  .toolbar {
+  header,
+  .banner {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 4px 8px;
-    background: var(--bg-secondary);
+    gap: 8px;
+    padding: 6px 10px;
     border-bottom: 1px solid var(--border-primary);
+    font-size: 12px;
   }
 
-  .filename {
+  .path {
     font-family: monospace;
-    font-size: 11px;
-    color: var(--text-tertiary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .toolbar-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+  .note {
+    color: var(--text-tertiary);
+    white-space: nowrap;
   }
 
-  .modified {
-    font-size: 11px;
+  .dirty {
     color: var(--warning);
   }
 
-  .save-btn {
-    background: var(--accent);
-    color: var(--text-inverse);
-    border: none;
-    padding: 4px 12px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 12px;
-    font-family: inherit;
+  .spacer {
+    flex: 1;
   }
 
-  .save-btn:disabled {
+  button {
+    padding: 4px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    cursor: pointer;
+    font: inherit;
+    white-space: nowrap;
+  }
+
+  button.primary {
+    background: var(--accent);
+    color: var(--text-inverse);
+  }
+
+  button:disabled {
     opacity: 0.5;
     cursor: default;
   }
 
-  .save-btn:hover:not(:disabled) {
-    background: var(--accent-hover);
+  button:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
-  .editor {
+  .banner.error {
+    color: var(--error);
+    background: var(--error-bg);
+  }
+
+  .banner.conflict {
+    color: var(--warning);
+    flex-wrap: wrap;
+  }
+
+  textarea {
     flex: 1;
-    width: 100%;
-    background: var(--bg-primary);
-    color: var(--text-primary);
     border: none;
-    outline: none;
     resize: none;
     padding: 12px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
     font-family: 'JetBrains Mono', monospace;
     font-size: 13px;
     line-height: 1.5;
     tab-size: 4;
   }
 
-  .loading,
-  .error {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 100%;
+  .loading {
+    padding: 24px;
     color: var(--text-tertiary);
-    font-size: 13px;
-  }
-
-  .error {
-    color: var(--error);
-    background: var(--error-bg);
-    padding: 6px 12px;
-    font-size: 12px;
+    text-align: center;
   }
 </style>

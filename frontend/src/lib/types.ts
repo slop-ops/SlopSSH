@@ -42,6 +42,7 @@ export interface Settings {
   font_size: number
   terminal_scrollback: number
   terminal_copy_on_select: boolean
+  terminal_paste_warning: boolean
   local_shell: ShellProfile
   show_hidden_files: boolean
   default_edit_command: string
@@ -81,6 +82,9 @@ export interface FileItem {
   isSymlink: boolean
   size: number
   modified: number | null
+  permissions?: number | null
+  linkTarget?: string | null
+  linkIsDir?: boolean
 }
 
 export interface Snippet {
@@ -91,7 +95,7 @@ export interface Snippet {
 }
 
 export type TransferDirection = 'Upload' | 'Download'
-export type TransferStatus = 'Queued' | 'InProgress' | 'Completed' | 'Failed' | 'Cancelled'
+export type TransferStatus = 'Queued' | 'Running' | 'Cancelling' | 'Cancelled' | 'Failed' | 'Committed'
 export type ConflictResolution = 'Overwrite' | 'Skip' | 'Rename' | 'Prompt'
 
 export interface TransferRequest {
@@ -104,6 +108,20 @@ export interface TransferRequest {
   conflict_resolution: ConflictResolution
 }
 
+export type TransferErrorKind =
+  | 'exists'
+  | 'changed'
+  | 'sourceChanged'
+  | 'noAtomicReplace'
+  | 'unsupported'
+  | 'notFound'
+  | 'permission'
+  | 'lost'
+  | 'commitUnknown'
+  | 'cancelled'
+  | 'skipped'
+  | 'other'
+
 export interface TransferProgress {
   id: string
   bytes_transferred: number
@@ -111,6 +129,12 @@ export interface TransferProgress {
   status: TransferStatus
   error: string | null
   speed_bps: number
+  error_kind?: TransferErrorKind | null
+  session_id?: string
+  direction?: TransferDirection
+  source_path?: string
+  dest_path?: string
+  seq?: number
 }
 
 export type ForwardDirection = 'local' | 'remote'
@@ -139,25 +163,12 @@ export interface SessionFolder {
   items: SessionInfo[]
 }
 
-export interface SshConfigHost {
-  host_pattern: string
-  host_name: string | null
-  port: number | null
-  user: string | null
-  identity_file: string | null
-  proxy_command: string | null
-  proxy_jump: string | null
-  forward_agent: boolean | null
-  forward_x11: boolean | null
-  remote_command: string | null
-  extra_options: Record<string, string>
-}
-
 export type ConnectionPhase =
   | 'resolving'
   | 'verifying'
   | 'awaiting_decision'
   | 'authenticating'
+  | 'awaiting_input'
   | 'connected'
   | 'cancelled'
   | 'failed'
@@ -177,18 +188,6 @@ export interface EditorInfo {
 export interface RemoteExecResult {
   stdout: string
   exitCode: number
-}
-
-export interface SavedTab {
-  session_id: string
-  channel_id: string
-  title: string
-  is_local: boolean
-}
-
-export interface TabState {
-  tabs: SavedTab[]
-  active_tab_id: string | null
 }
 
 export interface UpdateInfo {

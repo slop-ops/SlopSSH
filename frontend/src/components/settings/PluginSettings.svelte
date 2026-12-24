@@ -230,7 +230,7 @@
   }
 
   .warning {
-    color: var(--accent);
+    color: var(--warning);
     overflow-wrap: anywhere;
   }
 
@@ -254,7 +254,8 @@
   }
 
   .danger {
-    border-color: var(--accent);
+    border-color: var(--error);
+    color: var(--error);
   }
 
   .rescan {

@@ -1,21 +1,29 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte'
-  import * as api from '$lib/api/invoke'
+  import { onDestroy, untrack } from 'svelte'
+  import { toolCancel, toolLogPage, toolLogSearch, type LogMatch, type LogPage, type PageMode } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
+  import { errorText } from '$lib/tools/errors'
+  import { appendPage, atEnd, atStart, fileChange, fromPage, prependPage, type LogBuffer } from '$lib/tools/logPager'
+  import { createRequestScope } from '$lib/tools/requests'
   import { getCached, setCache } from '$lib/utils/toolCache'
+  import LogLines from './LogLines.svelte'
+  import PanelStatus from './shared/PanelStatus.svelte'
 
-  let { sessionId }: { sessionId: string } = $props()
+  const FOLLOW_MS = 2000
+  const MAX_MATCHES = 1000
 
-  let logPath = $state('/var/log/syslog')
-  let lines = $state<string[]>([])
-  let loading = $state(false)
-  let error = $state('')
-  let searchQuery = $state('')
-  let lineCount = $state(200)
-  let autoRefreshSecs = $state<number>(0)
-  let refreshTimer: ReturnType<typeof setInterval> | null = null
-  let autoScroll = $state(true)
-  let logContainer: HTMLElement | null = $state(null)
+  let {
+    sessionId,
+    isVisible = true,
+    canSearch = true,
+    requestedPath = null,
+  }: {
+    sessionId: string
+    isVisible?: boolean
+    canSearch?: boolean
+    /** A file another panel asked to open. */
+    requestedPath?: string | null
+  } = $props()
 
   const PRESETS = [
     { label: 'System Log', path: '/var/log/syslog' },
@@ -27,198 +35,285 @@
     { label: 'Apache Error', path: '/var/log/apache2/error.log' },
   ]
 
-  $effect(() => {
-    if (sessionId) {
-      const cached = getCached<{ path: string; lines: string[]; count: number }>(`${sessionId}:log`)
-      if (cached) {
-        logPath = cached.path
-        lines = cached.lines
-        lineCount = cached.count
-      } else {
-        loadLog()
-      }
-    }
-  })
+  const cacheKey = untrack(() => `${sessionId}:log`)
+  const cached = getCached<{ path: string; buffer: LogBuffer; sampledAt: number }>(cacheKey, 10 * 60_000)
+  const reuse = untrack(() => !requestedPath || requestedPath === cached?.path) ? cached : null
 
-  $effect(() => {
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
-    if (autoRefreshSecs > 0 && sessionId) {
-      refreshTimer = setInterval(() => {
-        if (!loading) loadLog()
-      }, autoRefreshSecs * 1000)
-    }
-  })
+  let logPath = $state(untrack(() => requestedPath) ?? cached?.path ?? '/var/log/syslog')
+  /** The file the buffer belongs to; the input may have been edited since. */
+  let openPath = $state(reuse?.path ?? '')
+  let buffer = $state.raw<LogBuffer | null>(reuse?.buffer ?? null)
+  let sampledAt = $state<number | null>(reuse?.sampledAt ?? null)
+  let error = $state('')
+  let notice = $state('')
+  let loading = $state(false)
+  let follow = $state(false)
+  let selected = $state<number | null>(null)
 
+  let query = $state('')
+  let searchedQuery = $state('')
+  let matches = $state.raw<LogMatch[]>([])
+  let nextOffset = $state<number | null>(null)
+  let searching = $state(false)
+  let searched = $state(false)
+  let searchNote = $state('')
+
+  // Separate scopes so that a follow poll never cancels a running search.
+  const pageScope = untrack(() => createRequestScope(sessionId, toolCancel))
+  const searchScope = untrack(() => createRequestScope(sessionId, toolCancel))
   onDestroy(() => {
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
+    pageScope.dispose()
+    searchScope.dispose()
   })
 
-  async function loadLog() {
-    if (!logPath.trim() || !sessionId || loading) return
-    loading = true
+  function commit(path: string, next: LogBuffer) {
+    openPath = path
+    buffer = next
+    sampledAt = Date.now()
     error = ''
+    setCache(cacheKey, { path, buffer: next, sampledAt })
+  }
+
+  async function page(
+    path: string,
+    mode: PageMode,
+    offset: number,
+    apply: (page: LogPage) => void | Promise<void>,
+  ) {
+    if (!isVisible) return
+    loading = true
     try {
-      const result = await api.readLogTail(sessionId, logPath, lineCount)
-      const rawLines = result.stdout.split('\n')
-      if (result.exitCode !== 0 && rawLines.length <= 1) {
-        error = result.stdout
-        lines = []
-      } else {
-        lines = rawLines
-        setCache(`${sessionId}:log`, { path: logPath, lines, count: lineCount })
-        if (autoScroll) {
-          await tick()
-          scrollToBottom()
-        }
-      }
+      const result = await pageScope.run((requestId) => toolLogPage(sessionId, requestId, path, mode, offset))
+      if (result) await apply(result)
     } catch (e) {
-      error = String(e)
-      lines = []
+      error = errorText(e)
+      follow = false
     } finally {
-      loading = false
+      loading = pageScope.pending() > 0
     }
   }
 
-  function scrollToBottom() {
-    if (logContainer) {
-      logContainer.scrollTop = logContainer.scrollHeight
+  function show(mode: 'tail' | 'around', offset = 0, path = openPath) {
+    pageScope.cancelAll()
+    notice = ''
+    error = ''
+    selected = mode === 'around' ? offset : null
+    if (mode === 'around') follow = false
+    return page(path, mode, offset, (result) => commit(path, fromPage(result)))
+  }
+
+  function open() {
+    const path = logPath.trim() ? logPath : ''
+    if (!path) return
+    if (path !== openPath) {
+      searchScope.cancelAll()
+      resetSearch()
+      buffer = null
+      sampledAt = null
+      openPath = path
+    }
+    show('tail', 0, path)
+  }
+
+  function older() {
+    if (!buffer) return
+    follow = false
+    const current = buffer
+    page(openPath, 'before', current.start, (result) => {
+      if (fileChange(current, result)) return reload('remoteTools.logChanged')
+      commit(openPath, prependPage(current, result))
+    })
+  }
+
+  function newer() {
+    if (!buffer) return
+    const current = buffer
+    page(openPath, 'after', current.end, (result) => {
+      if (fileChange(current, result)) return reload('remoteTools.logChanged')
+      commit(openPath, appendPage(current, result))
+    })
+  }
+
+  async function reload(message: string) {
+    const stillFollowing = follow
+    // Match offsets stay valid unless the file itself was replaced or cut.
+    if (message !== 'remoteTools.logSkipped') resetSearch()
+    await show('tail')
+    notice = t(message)
+    follow = stillFollowing
+  }
+
+  async function poll() {
+    if (loading) return
+    if (!buffer) return show('tail')
+    const current = buffer
+    await page(openPath, 'after', current.end, (result) => {
+      const change = fileChange(current, result)
+      if (change) return reload(change === 'rotated' ? 'remoteTools.logRotated' : 'remoteTools.logTruncated')
+      const next = appendPage(current, result)
+      // Following shows the newest lines, so skip ahead after a large burst.
+      if (!atEnd(next)) return reload('remoteTools.logSkipped')
+      commit(openPath, next)
+    })
+  }
+
+  function toggleFollow() {
+    follow = !follow
+    if (follow) {
+      selected = null
+      show('tail')
     }
   }
 
-  function applyPreset(path: string) {
-    logPath = path
-    loadLog()
+  $effect(() => {
+    if (!follow || !isVisible) return
+    const timer = setInterval(poll, FOLLOW_MS)
+    return () => clearInterval(timer)
+  })
+
+  // Loads on first display, and cancels everything outstanding when hidden.
+  $effect(() => {
+    const active = isVisible
+    const requested = requestedPath
+    untrack(() => {
+      if (!active) {
+        pageScope.cancelAll()
+        searchScope.cancelAll()
+      } else if (requested && requested !== openPath) {
+        logPath = requested
+        open()
+      } else if (!buffer && !error && logPath.trim()) {
+        open()
+      }
+    })
+  })
+
+  function resetSearch() {
+    matches = []
+    nextOffset = null
+    searched = false
+    searchNote = ''
   }
 
-  let filtered = $derived(
-    !searchQuery
-      ? lines
-      : lines.filter((l) => l.toLowerCase().includes(searchQuery.toLowerCase())),
-  )
+  async function search(from = 0) {
+    if (!query || !openPath || searching || !isVisible) return
+    searching = true
+    searchNote = ''
+    if (from === 0) {
+      resetSearch()
+      searchedQuery = query
+    }
+    const path = openPath
+    try {
+      const result = await searchScope.run((requestId) => toolLogSearch(sessionId, requestId, path, searchedQuery, from))
+      if (!result) {
+        searchNote = t('remoteTools.searchCancelled')
+        return
+      }
+      matches = [...matches, ...result.matches].slice(-MAX_MATCHES)
+      nextOffset = result.nextOffset
+      searched = true
+      if (result.timedOut) searchNote = t('remoteTools.partial')
+    } catch (e) {
+      searchNote = errorText(e)
+    } finally {
+      searching = false
+    }
+  }
 
-  let matchCount = $derived(
-    !searchQuery ? 0 : lines.filter((l) => l.toLowerCase().includes(searchQuery.toLowerCase())).length,
-  )
+  function applyPreset(event: Event) {
+    const value = (event.target as HTMLSelectElement).value
+    if (value) {
+      logPath = value
+      open()
+    }
+  }
 </script>
 
-<div class="log-viewer" role="region" aria-label="Log viewer">
-  <!-- Top Bar -->
+<div class="log-viewer" role="region" aria-label={t('tools.logs')}>
   <div class="toolbar">
-    <div class="preset-dropdown">
-      <select
-        onchange={(e) => {
-          const val = (e.target as HTMLSelectElement).value
-          if (val) applyPreset(val)
-        }}
-        class="preset-select"
-        title="Quick log presets"
-      >
-        <option value="">Quick Presets...</option>
-        {#each PRESETS as p}
-          <option value={p.path}>{p.label} ({p.path})</option>
-        {/each}
-      </select>
-    </div>
-
+    <select onchange={applyPreset} aria-label={t('remoteTools.presets')}>
+      <option value="">{t('remoteTools.presets')}</option>
+      {#each PRESETS as preset}
+        <option value={preset.path}>{preset.label} ({preset.path})</option>
+      {/each}
+    </select>
     <input
       type="text"
+      class="grow"
       bind:value={logPath}
-      placeholder="/var/log/syslog"
-      class="path-input"
-      onkeydown={(e) => { if (e.key === 'Enter') loadLog() }}
+      aria-label={t('tools.logPath')}
+      onkeydown={(e) => { if (e.key === 'Enter') open() }}
     />
-
-    <div class="lines-group">
-      <span class="lines-label">Lines:</span>
-      <input
-        type="number"
-        bind:value={lineCount}
-        min="10"
-        max="10000"
-        class="count-input"
-        title="Number of lines to fetch"
-      />
-    </div>
-
-    <div class="auto-refresh-group">
-      <span class="lines-label">Auto:</span>
-      <select bind:value={autoRefreshSecs} class="auto-select">
-        <option value={0}>Paused</option>
-        <option value={3}>3s</option>
-        <option value={5}>5s</option>
-        <option value={10}>10s</option>
-      </select>
-    </div>
-
-    <button
-      type="button"
-      class="action-btn"
-      class:active={autoScroll}
-      onclick={() => (autoScroll = !autoScroll)}
-      title="Auto-scroll to latest log entries"
-    >
-      ⬇ Scroll Lock
-    </button>
-
-    <button type="button" class="action-btn primary" onclick={loadLog} disabled={loading}>
-      {loading ? '...' : 'Load'}
+    <button type="button" onclick={open} disabled={!logPath.trim()}>{t('remoteTools.load')}</button>
+    <button type="button" onclick={older} disabled={!buffer || loading || atStart(buffer)}>{t('remoteTools.older')}</button>
+    <button type="button" onclick={newer} disabled={!buffer || loading || atEnd(buffer)}>{t('remoteTools.newer')}</button>
+    <button type="button" onclick={() => show('tail')} disabled={!openPath}>{t('remoteTools.latest')}</button>
+    <button type="button" class:active={follow} aria-pressed={follow} onclick={toggleFollow} disabled={!openPath}>
+      {t('remoteTools.follow')}
     </button>
   </div>
 
-  <!-- Search & Filter Bar -->
-  <div class="search-bar">
-    <div class="search-box">
-      <span class="search-icon">🔍</span>
+  <div class="toolbar">
+    {#if canSearch}
       <input
-        type="text"
-        bind:value={searchQuery}
-        placeholder="Filter logs by keyword..."
-        class="search-input"
+        type="search"
+        class="grow"
+        bind:value={query}
+        placeholder={t('remoteTools.searchWholeFile')}
+        aria-label={t('remoteTools.searchWholeFile')}
+        onkeydown={(e) => { if (e.key === 'Enter') search() }}
       />
-      {#if searchQuery}
-        <button type="button" class="clear-btn" onclick={() => (searchQuery = '')}>✕</button>
+      {#if searching}
+        <button type="button" onclick={searchScope.cancelAll}>{t('remoteTools.cancelSearch')}</button>
+      {:else}
+        <button type="button" onclick={() => search()} disabled={!query || !openPath}>{t('tools.searchInFiles')}</button>
       {/if}
-    </div>
-
-    {#if searchQuery}
-      <span class="match-count">{matchCount} matching lines</span>
+    {:else}
+      <span class="hint">{t('remoteTools.searchUnsupported')}</span>
     {/if}
-
-    <div class="spacer"></div>
-    <span class="total-count">{lines.length} lines loaded</span>
   </div>
 
   {#if error}
-    <div class="error-banner">
-      <span>⚠️ {error}</span>
-      <button type="button" class="dismiss-btn" onclick={() => (error = '')}>✕</button>
-    </div>
+    <div class="error-banner" role="alert">{error}</div>
   {/if}
 
-  <!-- Log Content Area -->
-  <div class="log-content" bind:this={logContainer}>
-    {#each filtered as line, i}
-      <div
-        class="log-line"
-        class:highlight={searchQuery && line.toLowerCase().includes(searchQuery.toLowerCase())}
-      >
-        <span class="line-num">{i + 1}</span>
-        <span class="line-text">{line}</span>
-      </div>
-    {/each}
+  <PanelStatus
+    {sampledAt}
+    failed={!!error}
+    {isVisible}
+    notes={[notice, buffer && t('remoteTools.fileSize', { bytes: buffer.size.toLocaleString() })]}
+  />
 
-    {#if lines.length === 0 && !loading}
-      <div class="empty-state">
-        <p>{error ? 'Failed to read log file' : 'No log lines retrieved. Check file path and permissions.'}</p>
+  <div class="body">
+    {#if searched || searching || searchNote}
+      <div class="matches" aria-label={t('remoteTools.searchResults')}>
+        <div class="matches-status" role="status">
+          {searching ? t('remoteTools.searching') : t('tools.matches', { count: String(matches.length) })}
+          {#if searchNote}<div>{searchNote}</div>{/if}
+        </div>
+        {#each matches as match (match.offset)}
+          <button
+            type="button"
+            class="match"
+            class:active={selected === match.offset}
+            onclick={() => show('around', match.offset)}
+          >
+            {match.text}{match.truncated ? '…' : ''}
+          </button>
+        {/each}
+        {#if nextOffset !== null}
+          <button type="button" onclick={() => search(nextOffset!)} disabled={searching}>{t('remoteTools.moreMatches')}</button>
+        {/if}
       </div>
     {/if}
+
+    <LogLines lines={buffer?.lines ?? []} {selected} {follow} />
   </div>
+
+  {#if buffer && !buffer.lines.length}
+    <div class="empty-state">{t('remoteTools.emptyFile')}</div>
+  {/if}
 </div>
 
 <style>
@@ -226,229 +321,111 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    background: var(--bg-tertiary, #15181e);
-    color: var(--text-primary, #e2e8f0);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
     overflow: hidden;
   }
 
   .toolbar {
     display: flex;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 12px;
     align-items: center;
-    background: var(--bg-secondary, #1a1e27);
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-primary);
     flex-shrink: 0;
   }
 
-  .preset-select {
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
-    color: var(--text-primary, #e2e8f0);
-    padding: 4px 8px;
+  input,
+  select,
+  button {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
     border-radius: 4px;
+    color: var(--text-primary);
+    padding: 4px 8px;
     font-size: 11px;
-    outline: none;
+  }
+
+  select {
     max-width: 140px;
   }
 
-  .path-input {
+  .grow {
     flex: 1;
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
-    border-radius: 4px;
-    padding: 4px 8px;
-    color: var(--text-primary, #e2e8f0);
-    font-size: 12px;
+    min-width: 160px;
     font-family: 'JetBrains Mono', monospace;
-    outline: none;
   }
 
-  .lines-group,
-  .auto-refresh-group {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 11px;
-    color: var(--text-secondary, #94a3b8);
-  }
-
-  .count-input {
-    width: 60px;
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
-    border-radius: 4px;
-    padding: 3px 6px;
-    color: var(--text-primary, #e2e8f0);
-    font-size: 11px;
-    text-align: center;
-    outline: none;
-  }
-
-  .auto-select {
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
-    color: var(--text-primary, #e2e8f0);
-    border-radius: 4px;
-    padding: 3px 6px;
-    font-size: 11px;
-    outline: none;
-  }
-
-  .action-btn {
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.12));
-    color: var(--text-secondary, #94a3b8);
-    padding: 4px 10px;
-    border-radius: 4px;
+  button {
     cursor: pointer;
-    font-size: 11px;
     white-space: nowrap;
-    transition: all 0.15s ease;
   }
 
-  .action-btn:hover {
-    color: #ffffff;
-    background: var(--bg-hover, #232834);
+  button.active {
+    background: var(--accent-bg);
+    border-color: var(--border-active);
   }
 
-  .action-btn.active {
-    background: rgba(99, 102, 241, 0.2);
-    border-color: #6366f1;
-    color: #818cf8;
-    font-weight: 500;
-  }
-
-  .action-btn.primary {
-    background: var(--accent-primary, #6366f1);
-    border-color: var(--accent-primary, #6366f1);
-    color: #ffffff;
-    font-weight: 500;
-  }
-
-  .action-btn:disabled {
+  button:disabled {
     opacity: 0.5;
     cursor: not-allowed;
   }
 
-  .search-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    background: var(--bg-secondary, #1a1e27);
-    border-bottom: 1px solid var(--border-primary, rgba(255, 255, 255, 0.05));
-    flex-shrink: 0;
+  input:focus-visible,
+  select:focus-visible,
+  button:focus-visible {
+    outline: 2px solid var(--accent);
   }
 
-  .search-box {
-    display: flex;
-    align-items: center;
-    background: var(--bg-primary, #0f1218);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
-    border-radius: 4px;
-    padding: 0 8px;
-    width: 280px;
-    height: 24px;
-  }
-
-  .search-icon {
+  .hint {
     font-size: 11px;
-    color: var(--text-muted, #64748b);
-    margin-right: 6px;
-  }
-
-  .search-input {
-    flex: 1;
-    background: transparent;
-    border: none;
-    color: var(--text-primary, #e2e8f0);
-    font-size: 11px;
-    outline: none;
-  }
-
-  .clear-btn {
-    background: none;
-    border: none;
-    color: var(--text-muted, #64748b);
-    cursor: pointer;
-    font-size: 10px;
-  }
-
-  .match-count {
-    font-size: 11px;
-    color: #38bdf8;
-  }
-
-  .spacer {
-    flex: 1;
-  }
-
-  .total-count {
-    font-size: 11px;
-    color: var(--text-muted, #64748b);
+    color: var(--text-secondary);
   }
 
   .error-banner {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: rgba(239, 68, 68, 0.15);
-    border-bottom: 1px solid rgba(239, 68, 68, 0.3);
-    color: #fca5a5;
+    background: var(--error-bg);
+    color: var(--error);
     padding: 6px 12px;
     font-size: 12px;
   }
 
-  .dismiss-btn {
-    background: none;
-    border: none;
-    color: #fca5a5;
-    cursor: pointer;
-  }
-
-  .log-content {
+  .body {
     flex: 1;
-    overflow-y: auto;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 12px;
-    background: var(--bg-primary, #0f1218);
-  }
-
-  .log-line {
     display: flex;
-    gap: 12px;
-    padding: 1px 12px;
-    line-height: 1.5;
+    min-height: 0;
   }
 
-  .log-line:hover {
-    background: var(--bg-hover, rgba(255, 255, 255, 0.04));
-  }
-
-  .log-line.highlight {
-    background: rgba(99, 102, 241, 0.2);
-  }
-
-  .line-num {
-    color: var(--text-muted, #475569);
-    user-select: none;
-    min-width: 40px;
-    text-align: right;
+  .matches {
+    width: 280px;
     flex-shrink: 0;
-    font-size: 11px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border-primary);
   }
 
-  .line-text {
-    color: var(--text-primary, #cbd5e1);
-    white-space: pre-wrap;
-    word-break: break-all;
+  .matches-status {
+    padding: 4px 8px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .match {
+    flex-shrink: 0;
+    text-align: left;
+    border-width: 0 0 1px;
+    border-radius: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: 'JetBrains Mono', monospace;
   }
 
   .empty-state {
     text-align: center;
-    color: var(--text-muted, #64748b);
-    padding: 36px;
+    color: var(--text-tertiary);
+    padding: 24px;
     font-size: 13px;
   }
 </style>

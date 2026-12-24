@@ -1,31 +1,27 @@
 <script lang="ts">
+  import Icon from './Icon.svelte'
   import { getToasts, dismissToast } from '$lib/stores/toast.svelte'
+  import { t as translate } from '$lib/utils/i18n'
+
+  const ICONS = { success: 'check', error: 'error', warning: 'alert', info: 'info' }
 
   let toasts = $derived(getToasts())
 </script>
 
-<div class="toast-container" role="region" aria-label="Notifications" aria-live="polite">
+<div class="toast-container" role="region" aria-label={translate('shell.toast.region')} aria-live="polite">
   {#each toasts as t (t.id)}
     <div class="toast-item {t.type}" role="alert">
       <div class="toast-icon">
-        {#if t.type === 'success'}
-          ✓
-        {:else if t.type === 'error'}
-          ✕
-        {:else if t.type === 'warning'}
-          ⚠
-        {:else}
-          ℹ
-        {/if}
+        <Icon name={ICONS[t.type]} size={16} />
       </div>
       <div class="toast-text">{t.text}</div>
       <button
         type="button"
         class="toast-close-btn"
         onclick={() => dismissToast(t.id)}
-        aria-label="Dismiss notification"
+        aria-label={translate('shell.toast.dismiss')}
       >
-        ✕
+        <Icon name="close" size={12} />
       </button>
     </div>
   {/each}

@@ -91,9 +91,7 @@ pub async fn update_tray_tooltip(
         let transfers = state.transfer_engine.list_progress().await;
         transfers
             .iter()
-            .filter(|t| {
-                t.status == slopssh_core::file_transfer::progress::TransferStatus::InProgress
-            })
+            .filter(|t| t.status == slopssh_core::file_transfer::progress::TransferStatus::Running)
             .count()
     };
     let mut parts = vec!["SlopSSH".to_string()];
@@ -302,4 +300,13 @@ pub fn list_system_fonts() -> Result<SystemFontInfo, String> {
         fonts,
         default_font,
     })
+}
+
+/// Whether X11 forwarding can work here: Linux with a local X display.
+#[tauri::command]
+pub fn x11_available() -> bool {
+    #[cfg(unix)]
+    return slopssh_core::ssh::x11::X11Display::for_forwarding().is_some();
+    #[cfg(not(unix))]
+    false
 }

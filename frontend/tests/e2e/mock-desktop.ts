@@ -1,8 +1,30 @@
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import { filesCommand } from './mock-files'
 
 mockWindows('main')
-let settings: Record<string, unknown> = { language: 'en', theme: 'dark', font_size: 14 }
+// Settings outlive a reload, as the file on disk would.
+let settings: Record<string, unknown> = JSON.parse(
+  sessionStorage.getItem('mock-settings') ?? '{"language":"en","theme":"dark","font_size":14}',
+)
+const shellWorks = new URLSearchParams(location.search).get('shell') === 'ok'
+
+// What the tests can see and drive.
+const shell = {
+  opened: [] as string[],
+  closed: [] as string[],
+  writes: [] as { channelId: string; text: string }[],
+  acked: 0,
+  quitAnswers: [] as boolean[],
+  quits: 0,
+  /** As the tray, the menu or the window's close button would. */
+  requestQuit: () => emit('quit-requested'),
+  output: (channelId: string, text: string) =>
+    emit(`terminal-output-${channelId}`, btoa(String.fromCharCode(...new TextEncoder().encode(text)))),
+  exit: (channelId: string, status: number) =>
+    emit(`terminal-exit-${channelId}`, { reason: 'exited', status, signal: null, message: null }),
+}
+Object.assign(window, { mockShell: shell })
 let resolveTrust: ((decision: string) => void) | undefined
 // Stands in for a build with the `plugins` feature. Without it the plugin
 // commands are not registered, so the mock rejects them like any unknown one.
@@ -41,6 +63,8 @@ async function pluginCommand(command: string, args: unknown) {
 
 mockIPC(async (command, args) => {
   if (command.startsWith('plugin_') && pluginBuild) return pluginCommand(command, args)
+  const files = await filesCommand(command, args)
+  if (files) return files.value
   switch (command) {
     case 'app_capabilities':
       return { plugins: pluginBuild }
@@ -76,6 +100,7 @@ mockIPC(async (command, args) => {
       return structuredClone(settings)
     case 'save_settings':
       settings = structuredClone((args as { settings: Record<string, unknown> }).settings)
+      sessionStorage.setItem('mock-settings', JSON.stringify(settings))
       return
     case 'local_shell_choices':
       return ['system', 'custom']
@@ -85,15 +110,48 @@ mockIPC(async (command, args) => {
       return { fonts: [], default_font: 'monospace' }
     case 'detect_editors':
       return []
-    case 'local_terminal_open':
-      if (!(args as { useSystemShell?: boolean }).useSystemShell) throw 'The configured shell is unavailable'
+    case 'local_terminal_open': {
+      const { channelId, useSystemShell } = args as { channelId: string; useSystemShell?: boolean }
+      if (!useSystemShell && !shellWorks) throw 'The configured shell is unavailable'
+      shell.opened.push(channelId)
+      return
+    }
+    case 'local_terminal_write': {
+      const { channelId, data } = args as { channelId: string; data: string }
+      const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
+      shell.writes.push({ channelId, text: new TextDecoder().decode(bytes) })
+      return
+    }
+    case 'list_snippets':
+      return [{ id: 'two-lines', name: 'Two lines', command: 'echo a\necho b', description: null }]
+    case 'terminal_ack':
+      shell.acked += (args as { bytes: number }).bytes
       return
     case 'local_terminal_close':
-    case 'local_terminal_resize':
-    case 'save_tab_state':
+      shell.closed.push((args as { channelId: string }).channelId)
       return
-    case 'load_tab_state':
-      return null
+    case 'local_terminal_resize':
+    case 'update_tray_tooltip':
+    case 'sftp_connect':
+    case 'sftp_disconnect':
+    case 'ssh_disconnect':
+      return
+    case 'ssh_is_connected':
+      return false
+    // The layout outlives a reload, as workspace.json would.
+    case 'workspace_load': {
+      const stored = sessionStorage.getItem('mock-workspace')
+      return { state: stored ? JSON.parse(stored) : { version: 2, tabs: [], activeTabId: null }, notice: null }
+    }
+    case 'workspace_save':
+      sessionStorage.setItem('mock-workspace', JSON.stringify((args as { state: unknown }).state))
+      return
+    case 'quit_answer':
+      shell.quitAnswers.push((args as { prompting: boolean }).prompting)
+      return
+    case 'quit_confirm':
+      shell.quits++
+      return
     case 'get_version':
     case 'get_app_version':
       return '0.5.2'

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import * as api from '$lib/api/invoke'
+  import { x11Available } from '$lib/api/routes'
   import { t } from '$lib/utils/i18n'
   import type { AuthType, SessionFolder } from '$lib/types'
 
@@ -18,7 +20,9 @@
   let authType = $state<AuthType>('password')
   let password = $state('')
   let keyPath = $state('')
-  let folderId = $state<string>(initialFolderId ?? '')
+  let folderId = $state<string>(untrack(() => initialFolderId ?? ''))
+  let x11Forwarding = $state(false)
+  let x11Offered = $state(false)
   let availableFolders = $state<Array<{ id: string; name: string }>>([])
   let saving = $state(false)
   let error = $state('')
@@ -41,6 +45,10 @@
     }).catch(() => {})
   })
 
+  $effect(() => {
+    x11Available().then((available) => { x11Offered = available }).catch(() => {})
+  })
+
   async function save() {
     if (!host.trim() || !username.trim()) {
       error = t('session.hostRequired')
@@ -57,6 +65,7 @@
         auth_type: authType,
         private_key_path: authType === 'public_key' && keyPath ? keyPath : undefined,
         folder_id: folderId ? folderId : undefined,
+        x11_forwarding: x11Offered && x11Forwarding,
       })
       if (authType === 'password' && password) {
         await api.credentialSave(sessionId, 'password', password)
@@ -76,11 +85,11 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="overlay" onclick={onclose} onkeydown={(e) => { if (e.key === 'Escape') onclose() }} role="button" tabindex={0}>
+<div class="overlay" onclick={onclose} onkeydown={(e) => { if (e.key === 'Escape') onclose() }} role="none">
   <div class="dialog" onclick={(e: Event) => e.stopPropagation()} onkeydown={(e: KeyboardEvent) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="New session" tabindex={-1}>
     <div class="dialog-header">
       <h2>{t('session.newSession')}</h2>
-      <button class="close-btn" onclick={onclose}>x</button>
+      <button class="close-btn" onclick={onclose} aria-label={t('common.close')}>x</button>
     </div>
 
     {#if error}
@@ -126,6 +135,7 @@
         <select bind:value={authType}>
           <option value="password">{t('session.password')}</option>
           <option value="public_key">{t('session.publicKey')}</option>
+          <option value="keyboard_interactive">{t('routes.keyboardInteractive')}</option>
         </select>
       </label>
 
@@ -134,10 +144,19 @@
           <span>{t('session.password')}</span>
           <input type="password" bind:value={password} placeholder={t('session.enterPassword')} />
         </label>
-      {:else}
+      {:else if authType === 'public_key'}
         <label>
           <span>{t('session.keyPath')}</span>
           <input type="text" bind:value={keyPath} placeholder="~/.ssh/id_rsa" />
+        </label>
+      {:else}
+        <p class="hint">{t('routes.keyboardInteractiveHint')}</p>
+      {/if}
+
+      {#if x11Offered}
+        <label class="check">
+          <input type="checkbox" bind:checked={x11Forwarding} />
+          <span>{t('routes.x11Forwarding')}</span>
         </label>
       {/if}
     </div>
@@ -238,6 +257,25 @@
     font-family: inherit;
     outline: none;
     transition: border-color 0.2s;
+  }
+
+  .check {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   input:focus,

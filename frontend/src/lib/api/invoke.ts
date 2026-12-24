@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { listenAuthPrompts } from '$lib/api/routes'
+import { addAttempt, removeAttempt } from '$lib/stores/connection-attempts.svelte'
 import { addHostKeyPrompt, clearHostKeyPrompts, type HostKeyPrompt } from '$lib/stores/host-key.svelte'
 import type {
   Settings,
@@ -9,13 +11,10 @@ import type {
   DirEntry,
   FileItem,
   Snippet,
-  TransferProgress,
   SshKeyInfo,
   EditorInfo,
-  RemoteExecResult,
   ConnectionPhase,
   ConnectResult,
-  TabState,
   UpdateInfo,
 } from '$lib/types'
 
@@ -68,7 +67,10 @@ export async function sshConnect(
     })
   })
   let unlistenPhase: (() => void) | undefined
+  let unlistenAuth: (() => void) | undefined
   try {
+    unlistenAuth = await listenAuthPrompts(attemptId)
+    addAttempt(attemptId, sessionId)
     if (onPhase) {
       unlistenPhase = await listen<ConnectionPhase>(`ssh-connection-phase-${attemptId}`, ({ payload }) => { if (active) onPhase(payload) })
     }
@@ -77,6 +79,8 @@ export async function sshConnect(
     active = false
     unlistenPhase?.()
     unlisten()
+    unlistenAuth?.()
+    removeAttempt(attemptId)
     clearHostKeyPrompts(attemptId)
   }
 }
@@ -127,14 +131,6 @@ export async function sftpRemove(sessionId: string, path: string): Promise<void>
 
 export async function sftpRename(sessionId: string, from: string, to: string): Promise<void> {
   return invoke('sftp_rename', { sessionId, from, to })
-}
-
-export async function sftpReadFile(sessionId: string, path: string): Promise<string> {
-  return invoke<string>('sftp_read_file', { sessionId, path })
-}
-
-export async function sftpWriteFile(sessionId: string, path: string, data: string): Promise<void> {
-  return invoke('sftp_write_file', { sessionId, path, data })
 }
 
 export async function sftpStat(sessionId: string, path: string): Promise<DirEntry['attributes']> {
@@ -189,62 +185,6 @@ export async function deleteSnippet(snippetId: string): Promise<void> {
   return invoke('delete_snippet', { snippetId })
 }
 
-export async function transferUpload(
-  transferId: string,
-  sessionId: string,
-  localPath: string,
-  remotePath: string,
-  fileSize: number,
-): Promise<void> {
-  return invoke('transfer_upload', { transferId, sessionId, localPath, remotePath, fileSize })
-}
-
-export async function transferDownload(
-  transferId: string,
-  sessionId: string,
-  remotePath: string,
-  localPath: string,
-  fileSize: number,
-): Promise<void> {
-  return invoke('transfer_download', { transferId, sessionId, remotePath, localPath, fileSize })
-}
-
-export async function transferCancel(transferId: string): Promise<boolean> {
-  return invoke<boolean>('transfer_cancel', { transferId })
-}
-
-export async function transferList(): Promise<TransferProgress[]> {
-  return invoke('transfer_list')
-}
-
-export async function transferClearCompleted(): Promise<void> {
-  return invoke('transfer_clear_completed')
-}
-
-export function readLogTail(sessionId: string, path: string, lines: number): Promise<{ stdout: string; exitCode: number }> {
-  return invoke('read_log_tail', { sessionId, path, lines })
-}
-
-export function searchRemoteFiles(sessionId: string, directory: string, pattern: string, content: string, limit: number): Promise<{ stdout: string; exitCode: number }> {
-  return invoke('search_remote_files', { sessionId, directory, pattern, content, limit })
-}
-
-export function analyzeRemoteDirectory(sessionId: string, path: string): Promise<{ stdout: string }> {
-  return invoke('analyze_remote_directory', { sessionId, path })
-}
-
-export function signalRemoteProcess(sessionId: string, pid: number, signal: number): Promise<void> {
-  return invoke('signal_remote_process', { sessionId, pid, signal })
-}
-
-export async function remoteExec(
-  sessionId: string,
-  command: string,
-  timeoutSecs?: number,
-): Promise<RemoteExecResult> {
-  return invoke('remote_exec', { sessionId, command, timeoutSecs: timeoutSecs ?? null })
-}
-
 export async function listLocalKeys(): Promise<SshKeyInfo[]> {
   return invoke('list_local_keys')
 }
@@ -272,40 +212,6 @@ export async function readPublicKey(path: string): Promise<string> {
   return invoke<string>('read_public_key', { path })
 }
 
-export async function portForwardStart(
-  sessionId: string,
-  bindHost: string,
-  bindPort: number,
-  targetHost: string,
-  targetPort: number,
-  direction: 'local' | 'remote',
-): Promise<string> {
-  return invoke<string>('port_forward_start', {
-    sessionId,
-    bindHost,
-    bindPort,
-    targetHost,
-    targetPort,
-    direction,
-  })
-}
-
-export async function portForwardStop(forwardId: string): Promise<void> {
-  return invoke('port_forward_stop', { forwardId })
-}
-
-export async function portForwardList(): Promise<string[]> {
-  return invoke('port_forward_list')
-}
-
-export async function importSshConfig(path?: string): Promise<Partial<SessionInfo>[]> {
-  return invoke('import_ssh_config', { path: path ?? null })
-}
-
-export async function importSshConfigToFolder(path?: string): Promise<string> {
-  return invoke<string>('import_ssh_config_to_folder', { path: path ?? null })
-}
-
 export async function credentialSave(
   sessionId: string,
   field: string,
@@ -324,23 +230,6 @@ export function migrateLegacyCredentials(removeSource: boolean): Promise<number>
 
 export function credentialDelete(sessionId: string): Promise<void> {
   return invoke('credential_delete', { sessionId })
-}
-
-export async function archiveCreate(
-  sessionId: string,
-  archivePath: string,
-  sources: string[],
-  format: string,
-): Promise<void> {
-  return invoke('archive_create', { sessionId, archivePath, sources, format })
-}
-
-export async function archiveExtract(
-  sessionId: string,
-  archivePath: string,
-  targetDir: string,
-): Promise<void> {
-  return invoke('archive_extract', { sessionId, archivePath, targetDir })
 }
 
 export function localShellChoices(): Promise<ShellChoice[]> {
@@ -381,18 +270,6 @@ export async function detectEditors(): Promise<EditorInfo[]> {
 
 export async function openInEditor(filePath: string): Promise<void> {
   return invoke('open_in_editor', { filePath })
-}
-
-export async function saveTabState(tabs: TabState): Promise<void> {
-  return invoke('save_tab_state', { tabs })
-}
-
-export async function loadTabState(): Promise<TabState> {
-  return invoke('load_tab_state')
-}
-
-export async function clearTabState(): Promise<void> {
-  return invoke('clear_tab_state')
 }
 
 export async function checkForUpdates(): Promise<UpdateInfo> {

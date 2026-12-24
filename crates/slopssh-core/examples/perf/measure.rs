@@ -1,6 +1,7 @@
 //! Measurements. Nothing here names an SSH type; see `ssh_adapter.rs`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use slopssh_core::local_terminal::profile::{ShellChoice, ShellProfile};
 use slopssh_core::local_terminal::pty::LocalTerminalSession;
+use slopssh_core::terminal::TerminalControl;
 use tokio::sync::mpsc;
 
 use crate::ssh_adapter::{Connection, Server, Terminal};
@@ -116,12 +118,18 @@ fn local_session(
     script: String,
 ) -> Result<(LocalTerminalSession, mpsc::UnboundedReceiver<Vec<u8>>)> {
     let (sender, output) = mpsc::unbounded_channel();
+    let control = Arc::new(TerminalControl::default());
+    let acknowledge = control.clone();
     let session = LocalTerminalSession::new(
         &shell(script),
         80,
         24,
+        control,
         move |data| {
+            let bytes = data.len();
             let _ = sender.send(data);
+            // Stands in for the frontend, so flow control never pauses.
+            acknowledge.acknowledge(bytes);
         },
         |_| {},
     )?;
@@ -129,7 +137,7 @@ fn local_session(
 }
 
 async fn local_echo(keystrokes: usize) -> Result<Value> {
-    let (mut session, mut output) = local_session(ready_command("exec cat"))?;
+    let (session, mut output) = local_session(ready_command("exec cat"))?;
     wait_for(&mut output, READY).await?;
     let mut samples = Vec::with_capacity(keystrokes);
     for index in 0..keystrokes {
@@ -175,7 +183,7 @@ async fn echo(terminal: &mut Terminal, keystrokes: usize) -> Result<Value> {
     for index in 0..keystrokes {
         let key = [b'a' + (index % 26) as u8];
         let start = Instant::now();
-        terminal.write(&key).await?;
+        terminal.write(&key)?;
         let reply = tokio::time::timeout(TIMEOUT, terminal.output.recv())
             .await?
             .context("remote shell closed")?;
@@ -197,7 +205,7 @@ async fn timed_transfers(
     let expected = write_stream(&source, size)?;
     let remote = scratch.join("sftp-remote");
     let back = scratch.join("sftp-back");
-    let files = connection.files().await?;
+    let files = connection.files()?;
     let mut results = Vec::new();
     for _ in 0..runs {
         let start = Instant::now();
@@ -228,9 +236,7 @@ async fn ssh(scratch: &Path, keystrokes: usize, output_bytes: usize) -> Result<V
     let connection = Connection::open(&server).await?;
 
     let mut terminal = connection.terminal().await?;
-    terminal
-        .write(format!("{}\r", ready_command("exec cat")).as_bytes())
-        .await?;
+    terminal.write(format!("{}\r", ready_command("exec cat")).as_bytes())?;
     wait_for(&mut terminal.output, READY).await?;
     eprintln!("SSH echo, idle");
     let idle = echo(&mut terminal, keystrokes).await?;
@@ -240,7 +246,7 @@ async fn ssh(scratch: &Path, keystrokes: usize, output_bytes: usize) -> Result<V
     let source = scratch.join("load-source");
     write_stream(&source, 32 * 1024 * 1024)?;
     let remote = scratch.join("load-remote");
-    let files = connection.files().await?;
+    let files = connection.files()?;
     let done = std::sync::atomic::AtomicBool::new(false);
     let load = async {
         let mut completed = 0_u32;
@@ -264,7 +270,7 @@ async fn ssh(scratch: &Path, keystrokes: usize, output_bytes: usize) -> Result<V
     let mut terminal = connection.terminal().await?;
     let command = ready_command(&format!("cat '{}'", stream.display()));
     let start = Instant::now();
-    terminal.write(format!("{command}\r").as_bytes()).await?;
+    terminal.write(format!("{command}\r").as_bytes())?;
     let pending = wait_for(&mut terminal.output, READY).await?;
     let got = receive(&mut terminal.output, pending, output_bytes).await?;
     let output = integrity(&expected, output_bytes, got, start.elapsed().as_secs_f64());

@@ -1,150 +1,93 @@
 <script lang="ts">
-  import * as api from '$lib/api/invoke'
+  import { onDestroy, untrack } from 'svelte'
+  import { analyzeRemoteDirectory, toolCancel, toolSnapshot } from '$lib/api/tools'
   import { t } from '$lib/utils/i18n'
-  import { getCached, setCache } from '$lib/utils/toolCache'
+  import { formatKib, parentPath, parseFolderSizes, parsePartitions, type FolderSize } from '$lib/tools/disk'
+  import { errorText } from '$lib/tools/errors'
+  import { createRequestScope } from '$lib/tools/requests'
+  import { createResource } from '$lib/tools/resource.svelte'
+  import PanelStatus from './shared/PanelStatus.svelte'
 
-  interface PartitionEntry {
-    filesystem: string
-    size: string
-    used: string
-    avail: string
-    usePercent: number
-    mount: string
-  }
+  const MAX_ROWS = 500
 
-  interface FolderEntry {
-    size: string
-    path: string
-  }
+  let { sessionId, isVisible = true }: { sessionId: string; isVisible?: boolean } = $props()
 
-  let { sessionId }: { sessionId: string } = $props()
+  const partitionScope = untrack(() => createRequestScope(sessionId, toolCancel))
+  const folderScope = untrack(() => createRequestScope(sessionId, toolCancel))
+  onDestroy(() => {
+    partitionScope.dispose()
+    folderScope.dispose()
+  })
 
-  // State
-  let partitions = $state<PartitionEntry[]>([])
-  let folderUsage = $state<FolderEntry[]>([])
-  let loadingPartitions = $state(false)
+  const partitionData = createResource({
+    scope: partitionScope,
+    cacheKey: untrack(() => `${sessionId}:partitions`),
+    active: () => isVisible,
+    fetch: async (requestId) => {
+      const result = await toolSnapshot(sessionId, requestId, 'partitions')
+      const rows = parsePartitions(result.stdout)
+      if (!rows.length) throw result.stderr.trim() || t('remoteTools.noOutput')
+      return rows
+    },
+  })
+
+  let partitions = $derived(partitionData.data ?? [])
+  let folderUsage = $state.raw<FolderSize[]>([])
+  let folderNotes = $state.raw<string[]>([])
+  let scannedAt = $state<number | null>(null)
   let loadingFolders = $state(false)
-  let error = $state('')
+  let folderError = $state('')
   let selectedPath = $state('/')
   let activeTab = $state<'partitions' | 'folders'>('partitions')
   let pathFilter = $state('')
 
+  let error = $derived(activeTab === 'folders' ? folderError : partitionData.error)
+
+  function dismissError() {
+    folderError = ''
+    partitionData.error = ''
+  }
+
   $effect(() => {
-    if (sessionId) {
-      const cachedParts = getCached<PartitionEntry[]>(`${sessionId}:partitions`)
-      if (cachedParts && cachedParts.length > 0) {
-        partitions = cachedParts
-      } else {
-        refreshPartitions()
-      }
-    }
+    if (!isVisible) untrack(() => folderScope.cancelAll())
   })
 
-  async function refreshPartitions() {
-    if (!sessionId || loadingPartitions) return
-    loadingPartitions = true
-    error = ''
-    try {
-      const result = await api.remoteExec(sessionId, 'df -hP 2>/dev/null', 5)
-      partitions = parseDfOutput(result.stdout)
-      setCache(`${sessionId}:partitions`, partitions)
-    } catch (e) {
-      error = String(e)
-    } finally {
-      loadingPartitions = false
-    }
-  }
-
-  function parseDfOutput(output: string): PartitionEntry[] {
-    return output
-      .split('\n')
-      .filter((l) => l.trim())
-      .slice(1) // skip header
-      .map((line) => {
-        const parts = line.trim().split(/\s+/)
-        if (parts.length >= 6) {
-          const pctStr = parts[4].replace('%', '')
-          return {
-            filesystem: parts[0],
-            size: parts[1],
-            used: parts[2],
-            avail: parts[3],
-            usePercent: parseInt(pctStr, 10) || 0,
-            mount: parts[5],
-          }
-        }
-        return null
-      })
-      .filter((p): p is PartitionEntry => p !== null)
-  }
-
   async function analyzeFolder(path: string) {
-    if (!sessionId || loadingFolders) return
+    if (!path || loadingFolders || !isVisible) return
     selectedPath = path
     activeTab = 'folders'
     loadingFolders = true
-    error = ''
+    folderError = ''
+    folderUsage = []
+    folderNotes = []
+    scannedAt = null
     try {
-      const result = await api.analyzeRemoteDirectory(sessionId, path)
-      folderUsage = result.stdout
-        .split('\n')
-        .filter((l) => l.trim())
-        .map((line) => {
-          const match = line.match(/^([\d.]+[KMGTPE]?)\s+(.+)$/)
-          if (match) {
-            return { size: match[1], path: match[2] }
-          }
-          return null
-        })
-        .filter((d): d is FolderEntry => d !== null)
-      setCache(`${sessionId}:folders:${path}`, folderUsage)
+      const result = await folderScope.run((requestId) => analyzeRemoteDirectory(sessionId, requestId, path))
+      if (!result) {
+        folderNotes = [t('remoteTools.scanCancelled')]
+        return
+      }
+      const rows = parseFolderSizes(result.stdout)
+      folderUsage = rows.slice(0, MAX_ROWS)
+      scannedAt = Date.now()
+      folderNotes = [
+        rows.length > MAX_ROWS ? t('remoteTools.rowsTruncated', { shown: String(MAX_ROWS), total: String(rows.length) }) : '',
+        result.truncated ? t('remoteTools.outputTruncated') : '',
+        result.timedOut ? t('remoteTools.partial') : '',
+        result.denied ? t('remoteTools.someDenied') : '',
+      ]
     } catch (e) {
-      error = `Folder scan for "${path}" timed out or failed: ${e}`
-      folderUsage = []
+      folderError = errorText(e)
     } finally {
       loadingFolders = false
     }
   }
 
-  function drillDown(entry: FolderEntry) {
-    if (entry.path !== selectedPath) {
-      analyzeFolder(entry.path)
-    }
-  }
-
-  function navigateUp() {
-    if (selectedPath === '/' || !selectedPath) return
-    const segments = selectedPath.split('/').filter(Boolean)
-    segments.pop()
-    const parent = '/' + segments.join('/')
-    analyzeFolder(parent || '/')
-  }
-
-  function parseSizeToBytes(sizeStr: string): number {
-    const match = sizeStr.match(/^([\d.]+)([KMGTPE]?)$/)
-    if (!match) return 0
-    const val = parseFloat(match[1])
-    const unit = match[2]
-    const multipliers: Record<string, number> = {
-      '': 1,
-      K: 1024,
-      M: 1024 ** 2,
-      G: 1024 ** 3,
-      T: 1024 ** 4,
-      P: 1024 ** 5,
-      E: 1024 ** 6,
-    }
-    return val * (multipliers[unit] || 1)
-  }
-
-  function folderBarWidth(sizeStr: string): string {
-    if (folderUsage.length === 0) return '0%'
-    // entry 0 is usually the folder itself, entry 1 is the largest subfolder
-    const maxEntry = folderUsage[1] || folderUsage[0]
-    const maxBytes = parseSizeToBytes(maxEntry?.size || '0')
-    if (maxBytes === 0) return '0%'
-    const curBytes = parseSizeToBytes(sizeStr)
-    return Math.min(100, Math.max(3, (curBytes / maxBytes) * 100)) + '%'
+  function folderBarWidth(size: number): string {
+    // The first row is the scanned folder itself, the second its largest child.
+    const largest = (folderUsage[1] ?? folderUsage[0])?.size ?? 0
+    if (largest === 0) return '0%'
+    return Math.min(100, Math.max(3, (size / largest) * 100)) + '%'
   }
 
   let filteredPartitions = $derived(
@@ -193,7 +136,7 @@
         <button
           type="button"
           class="nav-btn"
-          onclick={navigateUp}
+          onclick={() => analyzeFolder(parentPath(selectedPath))}
           disabled={selectedPath === '/' || loadingFolders}
           title="Go Up"
         >
@@ -212,8 +155,11 @@
           onclick={() => analyzeFolder(selectedPath)}
           disabled={loadingFolders}
         >
-          {loadingFolders ? 'Scanning...' : 'Scan (5s max)'}
+          {loadingFolders ? t('remoteTools.scanning') : t('tools.scan')}
         </button>
+        {#if loadingFolders}
+          <button type="button" class="nav-btn" onclick={folderScope.cancelAll}>{t('common.cancel')}</button>
+        {/if}
       </div>
     {/if}
 
@@ -229,8 +175,8 @@
     <button
       type="button"
       class="action-btn"
-      onclick={() => (activeTab === 'partitions' ? refreshPartitions() : analyzeFolder(selectedPath))}
-      disabled={loadingPartitions || loadingFolders}
+      onclick={() => (activeTab === 'partitions' ? partitionData.load() : analyzeFolder(selectedPath))}
+      disabled={partitionData.loading || loadingFolders}
       title="Refresh"
     >
       ↻
@@ -240,9 +186,16 @@
   {#if error}
     <div class="error-banner">
       <span>⚠️ {error}</span>
-      <button class="dismiss-btn" onclick={() => (error = '')}>✕</button>
+      <button class="dismiss-btn" onclick={dismissError} aria-label={t('remoteTools.dismiss')}>✕</button>
     </div>
   {/if}
+
+  <PanelStatus
+    sampledAt={activeTab === 'folders' ? scannedAt : partitionData.sampledAt}
+    failed={!!error}
+    notes={activeTab === 'folders' ? folderNotes : []}
+    {isVisible}
+  />
 
   <div class="content-container">
     {#if activeTab === 'partitions'}
@@ -260,16 +213,16 @@
           </tr>
         </thead>
         <tbody>
-          {#each filteredPartitions as p (p.mount)}
+          {#each filteredPartitions as p, index (index)}
             <tr>
               <td class="mount-cell">
                 <span class="mount-icon">💾</span>
                 <strong>{p.mount}</strong>
               </td>
               <td class="fs-cell text-muted mono">{p.filesystem}</td>
-              <td class="mono num-col">{p.size}</td>
-              <td class="mono num-col">{p.used}</td>
-              <td class="mono num-col text-avail">{p.avail}</td>
+              <td class="mono num-col">{formatKib(p.size)}</td>
+              <td class="mono num-col">{formatKib(p.used)}</td>
+              <td class="mono num-col text-avail">{formatKib(p.avail)}</td>
               <td class="bar-col">
                 <div class="usage-bar-track">
                   <div
@@ -297,7 +250,7 @@
         </tbody>
       </table>
 
-      {#if filteredPartitions.length === 0 && !loadingPartitions}
+      {#if filteredPartitions.length === 0 && !partitionData.loading}
         <div class="empty-state">No partitions match your filter</div>
       {/if}
     {:else}
@@ -305,7 +258,7 @@
       <div class="drilldown-header">
         <span class="drilldown-title">Folder: <code>{selectedPath}</code></span>
         {#if loadingFolders}
-          <span class="loading-tag">⏳ Running capped 5-second scan...</span>
+          <span class="loading-tag">⏳ {t('remoteTools.scanning')}</span>
         {/if}
       </div>
 
@@ -318,13 +271,15 @@
           </tr>
         </thead>
         <tbody>
-          {#each filteredFolders as f (f.path)}
+          {#each filteredFolders as f, index (index)}
             <tr
               class="clickable-row"
               class:is-root={f.path === selectedPath}
-              onclick={() => drillDown(f)}
+              onclick={() => f.path !== selectedPath && analyzeFolder(f.path)}
+              tabindex="0"
+              onkeydown={(e) => e.key === 'Enter' && f.path !== selectedPath && analyzeFolder(f.path)}
             >
-              <td class="mono size-col font-bold">{f.size}</td>
+              <td class="mono size-col font-bold">{formatKib(f.size)}</td>
               <td class="folder-col">
                 <span class="folder-icon">{f.path === selectedPath ? '📂' : '📁'}</span>
                 <span class="folder-path mono">{f.path}</span>

@@ -3,7 +3,7 @@
 pub mod folder;
 pub mod import;
 pub mod info;
-pub mod pool;
+pub mod portable;
 pub mod store;
 
 use serde::{Deserialize, Serialize};

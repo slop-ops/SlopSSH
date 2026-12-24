@@ -1,14 +1,17 @@
 <script lang="ts">
+  import Icon from '../common/Icon.svelte'
+  import { trapFocus } from '../common/focusTrap'
   import CredentialSettings from './CredentialSettings.svelte'
   import LocalShellSettings from './LocalShellSettings.svelte'
+  import ShortcutSettings from './ShortcutSettings.svelte'
   import PluginSettings from './PluginSettings.svelte'
   import { appCapabilities } from '$lib/api/plugins'
+  import { applyInputSettings } from '$lib/commands/boot'
   import { onDestroy } from 'svelte'
   import * as api from '$lib/api/invoke'
   import {
     setTheme,
     persistTheme,
-    setTerminalSettings,
     BUILTIN_THEMES,
     getCustomPalette,
     setCustomPalette,
@@ -33,6 +36,7 @@
   const tabs = [
     { id: 'general', get label() { return t('settings.general') } },
     { id: 'terminal', get label() { return t('settings.terminal') } },
+    { id: 'shortcuts', get label() { return t('keys.editor.tab') } },
     { id: 'files', get label() { return t('settings.fileBrowser') } },
     { id: 'connection', get label() { return t('settings.connection') } },
     { id: 'editor', get label() { return t('settings.editor') } },
@@ -54,18 +58,6 @@
         .then((capabilities) => (pluginsAvailable = capabilities.plugins))
         .catch(() => (pluginsAvailable = false))
       loadFonts()
-    }
-  })
-
-  let dialogElement: HTMLDivElement | undefined = $state()
-
-  $effect(() => {
-    const element = dialogElement
-    if (!element) return
-    const opener = document.activeElement
-    element.focus()
-    return () => {
-      if (opener instanceof HTMLElement) opener.focus()
     }
   })
 
@@ -115,6 +107,8 @@
     try {
       settings = await api.getSettings()
       shellError = ''
+      settings.terminal_paste_warning ??= true
+      settings.keyboard_shortcuts ??= ''
       settings.local_shell ??= { choice: 'system', executable: '', args: [], directory: '', environment: {} }
       await loadFonts()
     } catch (e) {
@@ -143,12 +137,7 @@
       if (settings.language) {
         await loadLocale(settings.language)
       }
-      setTerminalSettings({
-        font_family: settings.font_family,
-        font_size: settings.font_size,
-        terminal_scrollback: settings.terminal_scrollback,
-        terminal_copy_on_select: settings.terminal_copy_on_select,
-      })
+      applyInputSettings(settings)
       success = t('settings.saved')
       if (successTimer) clearTimeout(successTimer)
       successTimer = setTimeout(() => (success = ''), 2000)
@@ -165,11 +154,13 @@
 </script>
 
 {#if open && settings}
-  <div class="backdrop" bind:this={dialogElement} onclick={(e) => { if (e.target === e.currentTarget) open = false }} onkeydown={(e) => { if (e.key === 'Escape') open = false }} role="dialog" aria-modal="true" aria-label={t('settings.title')} tabindex={-1}>
+  <div class="backdrop" use:trapFocus onclick={(e) => { if (e.target === e.currentTarget) open = false }} onkeydown={(e) => { if (e.key === 'Escape') open = false }} role="dialog" aria-modal="true" aria-label={t('settings.title')} tabindex={-1}>
     <div class="dialog" role="document">
       <div class="dialog-header">
         <h3>{t('settings.title')}</h3>
-        <button class="close-btn" onclick={() => (open = false)}>x</button>
+        <button type="button" class="close-btn" onclick={() => (open = false)} aria-label={t('shell.closeSettings')}>
+          <Icon name="close" size={14} />
+        </button>
       </div>
 
       <div class="dialog-body">
@@ -191,8 +182,8 @@
         <div class="content" role="tabpanel" id="tabpanel-{activeTab}">
           {#if activeTab === 'general'}
             <div class="field">
-              <label>{t('settings.language')}</label>
-              <select bind:value={settings.language}>
+              <label for="settings-language">{t('settings.language')}</label>
+              <select id="settings-language" bind:value={settings.language}>
                 <option value="en">English</option>
                 <option value="es">Spanish</option>
                 <option value="ru">Russian</option>
@@ -280,8 +271,8 @@
               </div>
             {/if}
             <div class="field">
-              <label>{t('settings.logLevel')}</label>
-              <select bind:value={settings.log_level}>
+              <label for="settings-log-level">{t('settings.logLevel')}</label>
+              <select id="settings-log-level" bind:value={settings.log_level}>
                 <option value="trace">Trace</option>
                 <option value="debug">Debug</option>
                 <option value="info">Info</option>
@@ -329,6 +320,7 @@
                     type="text"
                     bind:value={settings.font_family}
                     placeholder="e.g. Fira Code, Source Code Pro, monospace"
+                    aria-label={t('settings.fontFamily')}
                   />
                 </div>
               {/if}
@@ -345,12 +337,12 @@
               </div>
             </div>
             <div class="field">
-              <label>{t('settings.fontSize')}</label>
-              <input type="number" bind:value={settings.font_size} min="8" max="32" />
+              <label for="settings-font-size">{t('settings.fontSize')}</label>
+              <input id="settings-font-size" type="number" bind:value={settings.font_size} min="8" max="32" />
             </div>
             <div class="field">
-              <label>{t('settings.scrollback')}</label>
-              <input type="number" bind:value={settings.terminal_scrollback} min="100" max="100000" />
+              <label for="settings-scrollback">{t('settings.scrollback')}</label>
+              <input id="settings-scrollback" type="number" bind:value={settings.terminal_scrollback} min="100" max="100000" />
             </div>
             <div class="field">
               <label class="checkbox-label">
@@ -358,6 +350,16 @@
                 {t('settings.copyOnSelect')}
               </label>
             </div>
+            <div class="field">
+              <label class="checkbox-label">
+                <input type="checkbox" bind:checked={settings.terminal_paste_warning} />
+                {t('keys.paste.warning')}
+              </label>
+            </div>
+          {/if}
+
+          {#if activeTab === 'shortcuts'}
+            <ShortcutSettings bind:value={settings.keyboard_shortcuts} />
           {/if}
 
           {#if activeTab === 'files'}
@@ -380,37 +382,37 @@
               </label>
             </div>
             <div class="field">
-              <label>{t('settings.defaultEditor')}</label>
-              <input type="text" bind:value={settings.default_edit_command} />
+              <label for="settings-default-editor">{t('settings.defaultEditor')}</label>
+              <input id="settings-default-editor" type="text" bind:value={settings.default_edit_command} />
             </div>
             <div class="field">
-              <label>{t('settings.parallelTransfers')}</label>
-              <input type="number" bind:value={settings.transfer_parallel_count} min="1" max="16" />
+              <label for="settings-parallel">{t('settings.parallelTransfers')}</label>
+              <input id="settings-parallel" type="number" bind:value={settings.transfer_parallel_count} min="1" max="16" />
             </div>
           {/if}
 
           {#if activeTab === 'connection'}
             <CredentialSettings />
             <div class="field">
-              <label>{t('settings.timeout')}</label>
-              <input type="number" bind:value={settings.connection_timeout_secs} min="5" max="300" />
+              <label for="settings-timeout">{t('settings.timeout')}</label>
+              <input id="settings-timeout" type="number" bind:value={settings.connection_timeout_secs} min="5" max="300" />
             </div>
             <div class="field">
-              <label>{t('settings.keepAlive')}</label>
-              <input type="number" bind:value={settings.keep_alive_interval_secs} min="0" max="600" />
+              <label for="settings-keep-alive">{t('settings.keepAlive')}</label>
+              <input id="settings-keep-alive" type="number" bind:value={settings.keep_alive_interval_secs} min="0" max="600" />
             </div>
           {/if}
 
           {#if activeTab === 'editor'}
             <div class="field">
-              <label>{t('settings.externalEditor')}</label>
-              <input type="text" bind:value={settings.external_editor} placeholder={t('settings.autoDetected')} />
+              <label for="settings-external-editor">{t('settings.externalEditor')}</label>
+              <input id="settings-external-editor" type="text" bind:value={settings.external_editor} placeholder={t('settings.autoDetected')} />
               <span class="hint">Leave empty for auto-detection. Enter command name or full path.</span>
             </div>
             {#if detectedEditors.length > 0}
               <div class="field">
-                <label>{t('settings.detectedEditors')}</label>
-                <div class="editor-list">
+                <span class="group-label" id="settings-detected">{t('settings.detectedEditors')}</span>
+                <div class="editor-list" role="group" aria-labelledby="settings-detected">
                   {#each detectedEditors as editor}
                     <button
                       class="editor-item"
@@ -454,6 +456,7 @@
 {/if}
 
 <style>
+
   .backdrop {
     position: fixed;
     inset: 0;
@@ -468,8 +471,9 @@
     background: var(--bg-tertiary);
     border: 1px solid var(--border-primary);
     border-radius: 8px;
-    width: 520px;
-    max-height: 80vh;
+    width: min(520px, calc(100vw - 16px));
+    /* Tall enough to reach every control at 200% scaling. */
+    max-height: min(720px, calc(100vh - 32px));
     display: flex;
     flex-direction: column;
     box-shadow: var(--shadow-lg);
@@ -510,6 +514,7 @@
   }
 
   .tabs {
+    flex-wrap: wrap;
     display: flex;
     gap: 2px;
     margin-bottom: 16px;
@@ -548,7 +553,8 @@
     gap: 4px;
   }
 
-  .field label {
+  .field label,
+  .field .group-label {
     font-size: 11px;
     color: var(--text-secondary);
     text-transform: uppercase;
@@ -564,7 +570,6 @@
     padding: 6px 10px;
     color: var(--text-primary);
     font-size: 13px;
-    outline: none;
     font-family: inherit;
   }
 
@@ -629,9 +634,9 @@
   }
 
   .save-btn {
-    background: var(--accent);
+    background: var(--accent-solid);
     border: none;
-    color: var(--text-inverse);
+    color: var(--on-accent);
     padding: 6px 20px;
     border-radius: 4px;
     cursor: pointer;
@@ -639,7 +644,7 @@
   }
 
   .save-btn:hover {
-    background: var(--accent-hover);
+    background: var(--accent-solid-hover);
   }
 
   .save-btn:disabled {
@@ -785,7 +790,6 @@
     color: var(--text-primary);
     font-family: 'JetBrains Mono', monospace;
     font-size: 11px;
-    outline: none;
   }
 
   .font-select-row {

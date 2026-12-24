@@ -1,19 +1,32 @@
 //! SSH connection establishment and lifecycle management.
+//!
+//! Direct, proxied and jump-host routes all go through [`SshConnection::connect_route`].
+//! Every network step has its own timeout, time the user spends on a question
+//! is not counted against it, and dropping the returned future closes every
+//! socket and ends every task it started.
 
 use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, load_secret_key, ssh_key};
+use russh::keys::ssh_key;
 use russh::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 
-use super::auth::AuthMethod;
+use super::auth::{AuthMethod, AuthPrompt, Authenticator};
 use super::host_keys::{HostKeyStatus, compute_fingerprint, key_type_name};
+use super::jump_host::{JumpHost, JumpHostTunnel};
+use super::port_forward::RemoteTarget;
 use crate::session::info::SessionInfo;
 
 /// Shared map of remote forwarding address bindings, keyed by (bind_host, bind_port).
-pub type RemoteForwardMap = Arc<tokio::sync::Mutex<HashMap<(String, u32), (String, u16)>>>;
+pub type RemoteForwardMap = Arc<tokio::sync::Mutex<HashMap<(String, u32), RemoteTarget>>>;
 
 /// Details shown before an unknown SSH host is allowed to authenticate.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -52,6 +65,8 @@ pub enum ConnectionPhase {
     Verifying,
     AwaitingDecision,
     Authenticating,
+    /// Waiting for a password, passphrase or challenge answer.
+    AwaitingInput,
     Connected,
     Cancelled,
     Failed,
@@ -126,6 +141,19 @@ pub enum SshError {
     /// Operation timed out.
     #[error("Timeout")]
     Timeout,
+    /// One step of a connection took too long.
+    #[error("Timed out {0}")]
+    TimedOut(String),
+    #[error("Authentication was cancelled for {0}")]
+    AuthCancelled(String),
+    /// The private key could not be decrypted; nothing was sent to the server.
+    #[error("Wrong or missing passphrase for the key {0}")]
+    WrongPassphrase(String),
+    /// The server refused another channel on the shared connection.
+    #[error(
+        "The server refused to open another channel. Its MaxSessions limit may be reached: close a terminal or file view for this host and try again"
+    )]
+    ChannelLimit,
     /// Session is not connected.
     #[error("Not connected")]
     NotConnected,
@@ -149,6 +177,22 @@ pub struct ConnectionOptions {
     pub progress: Option<ConnectionProgress>,
     pub known_hosts: Option<std::path::PathBuf>,
     pub proxy: Option<super::proxy::ProxyConfig>,
+    /// Asks the user for passwords, passphrases and challenge answers.
+    pub auth_prompt: Option<AuthPrompt>,
+    /// Replaces the system resolver for direct connections.
+    pub resolver: Option<HostResolver>,
+}
+
+pub type Resolution = Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>>;
+
+/// Looks up the addresses of a host and port.
+#[derive(Clone)]
+pub struct HostResolver(pub Arc<dyn Fn(String, u16) -> Resolution + Send + Sync>);
+
+impl std::fmt::Debug for HostResolver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HostResolver")
+    }
 }
 
 impl Default for ConnectionOptions {
@@ -162,6 +206,103 @@ impl Default for ConnectionOptions {
             progress: None,
             known_hosts: None,
             proxy: None,
+            auth_prompt: None,
+            resolver: None,
+        }
+    }
+}
+
+/// How long the user has to answer a password, passphrase or challenge.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Resolves when a connection attempt is dropped before it was established, and
+/// never once it was.
+pub(crate) async fn abandoned(mut established: watch::Receiver<bool>) {
+    let kept = established.wait_for(|kept| *kept).await.is_ok();
+    if kept {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// A stream that fails once its connection attempt is abandoned. russh runs each
+/// session in a detached task, which would otherwise wait on a silent peer.
+struct Abortable<S> {
+    inner: S,
+    abort: Pin<Box<dyn Future<Output = ()> + Send>>,
+    aborted: bool,
+}
+
+impl<S> Abortable<S> {
+    fn new(inner: S, established: watch::Receiver<bool>) -> Self {
+        Self {
+            inner,
+            abort: Box::pin(abandoned(established)),
+            aborted: false,
+        }
+    }
+
+    fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if !self.aborted && self.abort.as_mut().poll(cx).is_ready() {
+            self.aborted = true;
+        }
+        if self.aborted {
+            Err(io::ErrorKind::ConnectionAborted.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Abortable<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.check(cx)?;
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Abortable<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.check(cx)?;
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check(cx)?;
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Runs a network step, not counting time spent waiting for the user.
+/// Returns `None` when the step used up its time.
+async fn within_unpaused<T>(
+    limit: Duration,
+    mut waiting_for_user: watch::Receiver<bool>,
+    step: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(step);
+    let mut left = limit;
+    loop {
+        let paused = *waiting_for_user.borrow_and_update();
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            output = &mut step => return Some(output),
+            Ok(()) = waiting_for_user.changed() => {}
+            () = tokio::time::sleep(left), if !paused => return None,
+        }
+        if !paused {
+            left = left.saturating_sub(started.elapsed());
         }
     }
 }
@@ -179,8 +320,13 @@ pub struct ClientHandler {
     pub(crate) progress: Option<ConnectionProgress>,
     pub(crate) known_hosts: Option<std::path::PathBuf>,
     host_key_timeout: std::time::Duration,
+    /// True while a host key question is open.
+    waiting_for_user: watch::Sender<bool>,
+    established: watch::Receiver<bool>,
     pub(crate) hop: Option<usize>,
     accepted_key: Option<ssh_key::PublicKey>,
+    /// Dropped with the connection task, which tells watchers the transport ended.
+    alive: Arc<tokio::sync::watch::Sender<()>>,
     /// Shared map for remote (-R) port forwarding routes.
     pub remote_forwards: RemoteForwardMap,
     /// X11 display used for X11 forwarding.
@@ -193,21 +339,7 @@ pub struct ClientHandler {
 impl ClientHandler {
     /// Creates a basic handler with no remote forwards or X11 support.
     pub fn new(host: String, port: u16) -> Self {
-        Self {
-            host,
-            port,
-            host_key_status: HostKeyStatus::Unknown,
-            host_key_prompt: None,
-            progress: None,
-            known_hosts: None,
-            host_key_timeout: std::time::Duration::from_secs(60),
-            hop: None,
-            accepted_key: None,
-            remote_forwards: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            #[cfg(unix)]
-            x11_display: None,
-            host_key_check: Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default())),
-        }
+        Self::with_remote_forwards(host, port, RemoteForwardMap::default())
     }
 
     /// Creates a handler pre-wired with a shared remote forward map.
@@ -224,8 +356,11 @@ impl ClientHandler {
             progress: None,
             known_hosts: None,
             host_key_timeout: std::time::Duration::from_secs(60),
+            waiting_for_user: watch::Sender::new(false),
+            established: watch::channel(true).1,
             hop: None,
             accepted_key: None,
+            alive: Arc::default(),
             remote_forwards,
             #[cfg(unix)]
             x11_display: None,
@@ -233,27 +368,9 @@ impl ClientHandler {
         }
     }
 
-    #[cfg(unix)]
-    pub fn with_x11(
-        host: String,
-        port: u16,
-        remote_forwards: RemoteForwardMap,
-        x11_display: Arc<super::x11::X11Display>,
-    ) -> Self {
-        Self {
-            host,
-            port,
-            host_key_status: HostKeyStatus::Unknown,
-            host_key_prompt: None,
-            progress: None,
-            known_hosts: None,
-            host_key_timeout: std::time::Duration::from_secs(60),
-            hop: None,
-            accepted_key: None,
-            remote_forwards,
-            x11_display: Some(x11_display),
-            host_key_check: Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default())),
-        }
+    /// Resolves to an error once the connection task has dropped this handler.
+    pub(crate) fn closed_signal(&self) -> watch::Receiver<()> {
+        self.alive.subscribe()
     }
 }
 
@@ -303,14 +420,19 @@ impl client::Handler for ClientHandler {
                     fingerprint: fingerprint.clone(),
                     algorithm: key_type_name(server_public_key).to_owned(),
                 };
-                let decision = self.host_key_prompt.as_ref().map(|prompt| {
+                let decision = if let Some(prompt) = &self.host_key_prompt {
                     report(progress.as_ref(), ConnectionPhase::AwaitingDecision);
-                    tokio::time::timeout(self.host_key_timeout, (prompt.0)(question))
-                });
-                let decision = if let Some(decision) = decision {
-                    decision
-                        .await
-                        .map_err(|_| HostKeyFailure::TimedOut(location.clone()))
+                    self.waiting_for_user.send_replace(true);
+                    let answer = tokio::select! {
+                        answer = tokio::time::timeout(self.host_key_timeout, (prompt.0)(question)) => {
+                            answer.map_err(|_| HostKeyFailure::TimedOut(location.clone()))
+                        }
+                        () = abandoned(self.established.clone()) => {
+                            Err(HostKeyFailure::Rejected(location.clone()))
+                        }
+                    };
+                    self.waiting_for_user.send_replace(false);
+                    answer
                 } else {
                     Err(HostKeyFailure::Verification(format!(
                         "Approval required for the SSH key of {location} ({fingerprint})."
@@ -365,21 +487,18 @@ impl client::Handler for ClientHandler {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         let key = (connected_address.to_string(), connected_port);
-        let target = {
-            let map = self.remote_forwards.lock().await;
-            map.get(&key).cloned()
-        };
-
-        if let Some((target_host, target_port)) = target {
-            tokio::spawn(async move {
-                if let Ok(mut tcp_stream) =
-                    TcpStream::connect((target_host.as_str(), target_port)).await
-                {
-                    let _ = forward_channel_tcp(channel, &mut tcp_stream).await;
-                }
-            });
+        let target = self.remote_forwards.lock().await.get(&key).cloned();
+        match target {
+            Some(target) => {
+                tokio::spawn(target.serve(channel, self.closed_signal()));
+            }
+            // Not ours, or stopped a moment ago.
+            None => {
+                tokio::spawn(async move {
+                    let _ = channel.close().await;
+                });
+            }
         }
-
         Ok(())
     }
 
@@ -391,55 +510,21 @@ impl client::Handler for ClientHandler {
         _originator_port: u32,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        if let Some(display) = &self.x11_display {
-            let display = display.clone();
-            tokio::spawn(async move {
-                super::x11::X11Forwarder::spawn_forward(channel, display);
-            });
+        match &self.x11_display {
+            Some(display) => super::x11::X11Forwarder::spawn_forward(
+                channel,
+                display.clone(),
+                self.closed_signal(),
+            ),
+            // The server opened a channel nobody asked for.
+            None => {
+                tokio::spawn(async move {
+                    let _ = channel.close().await;
+                });
+            }
         }
         Ok(())
     }
-}
-
-/// Bidirectionally forwards data between an SSH channel and a TCP stream.
-async fn forward_channel_tcp(
-    mut channel: Channel<client::Msg>,
-    tcp_stream: &mut TcpStream,
-) -> Result<(), SshError> {
-    let (mut tcp_read, mut tcp_write) = tcp_stream.split();
-    let mut buf = vec![0u8; 8192];
-
-    loop {
-        tokio::select! {
-            channel_data = channel.wait() => {
-                match channel_data {
-                    Some(ChannelMsg::Data { data })
-                        if tcp_write.write_all(&data).await.is_err() =>
-                    {
-                        break;
-                    }
-                    Some(ChannelMsg::Eof) | None => break,
-                    _ => {}
-                }
-            }
-            tcp_result = tcp_read.read(&mut buf) => {
-                match tcp_result {
-                    Ok(0) => {
-                        let _ = channel.eof().await;
-                        break;
-                    }
-                    Ok(n) => {
-                        if channel.data(&buf[..n]).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        }
-    }
-
-    Ok(())
 }
 
 /// An established SSH connection with associated session metadata.
@@ -448,11 +533,170 @@ pub struct SshConnection {
     pub(crate) jump_handles: Vec<client::Handle<ClientHandler>>,
     pub(crate) session_info: SessionInfo,
     pub(crate) connected: bool,
+    pub(crate) closed: watch::Receiver<()>,
     pub(crate) remote_forwards: RemoteForwardMap,
     #[cfg(unix)]
-    #[allow(dead_code)]
     pub(crate) x11_display: Option<Arc<super::x11::X11Display>>,
     pub(crate) host_key_check: Arc<tokio::sync::Mutex<HostKeyCheckResult>>,
+}
+
+/// One server on a route.
+struct Endpoint<'a> {
+    host: &'a str,
+    port: u16,
+    username: &'a str,
+    /// Position in the jump chain, or `None` for the target.
+    hop: Option<usize>,
+    auth: AuthMethod,
+}
+
+/// What all hops of one connection attempt share.
+struct Route<'a> {
+    options: &'a ConnectionOptions,
+    config: Arc<client::Config>,
+    established: watch::Receiver<bool>,
+}
+
+impl Route<'_> {
+    fn limit(&self) -> Duration {
+        Duration::from_secs(self.options.connection_timeout_secs)
+    }
+
+    fn handler(&self, endpoint: &Endpoint<'_>, forwards: RemoteForwardMap) -> ClientHandler {
+        let mut handler =
+            ClientHandler::with_remote_forwards(endpoint.host.to_owned(), endpoint.port, forwards);
+        handler.hop = endpoint.hop;
+        handler.host_key_prompt = self.options.host_key_prompt.clone();
+        handler.progress = self.options.progress.clone();
+        handler.known_hosts = self.options.known_hosts.clone();
+        handler.established = self.established.clone();
+        handler
+    }
+
+    /// Reaches the endpoint through the previous hop, or over the network.
+    async fn open(
+        &self,
+        previous: Option<&client::Handle<ClientHandler>>,
+        endpoint: &Endpoint<'_>,
+        handler: ClientHandler,
+    ) -> Result<client::Handle<ClientHandler>, SshError> {
+        let Some(previous) = previous else {
+            let socket = self.open_socket(endpoint.host, endpoint.port).await?;
+            return self.establish(socket, endpoint, handler).await;
+        };
+        let (host, port) = (endpoint.host, endpoint.port);
+        let channel = tokio::time::timeout(
+            self.limit(),
+            previous.channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0),
+        )
+        .await
+        .map_err(|_| SshError::TimedOut(format!("reaching {host}:{port} through a jump host")))?
+        .map_err(|error| {
+            SshError::ConnectionFailed(format!(
+                "The jump host could not open a channel to {host}:{port}: {error}"
+            ))
+        })?;
+        self.establish(channel.into_stream(), endpoint, handler)
+            .await
+    }
+
+    /// Opens a TCP connection, directly or through the configured proxy.
+    async fn open_socket(&self, host: &str, port: u16) -> Result<TcpStream, SshError> {
+        let limit = self.limit();
+        let timed_out = |step: &str| SshError::TimedOut(format!("{step} {host}:{port}"));
+        let socket = if let Some(proxy) = &self.options.proxy {
+            tokio::time::timeout(limit, super::proxy::connect_via_proxy(host, port, proxy))
+                .await
+                .map_err(|_| timed_out("connecting through the proxy to"))?
+                .map_err(|error| SshError::ProxyError(error.to_string()))?
+        } else {
+            let resolution = async {
+                match &self.options.resolver {
+                    Some(resolver) => (resolver.0)(host.to_owned(), port).await,
+                    None => Ok(tokio::net::lookup_host((host, port)).await?.collect()),
+                }
+            };
+            let addresses = tokio::time::timeout(limit, resolution)
+                .await
+                .map_err(|_| timed_out("resolving"))?
+                .map_err(|error| {
+                    SshError::ConnectionFailed(format!("Cannot resolve {host}: {error}"))
+                })?;
+            tokio::time::timeout(limit, TcpStream::connect(&addresses[..]))
+                .await
+                .map_err(|_| timed_out("connecting to"))?
+                .map_err(|error| {
+                    SshError::ConnectionFailed(format!("Cannot connect to {host}:{port}: {error}"))
+                })?
+        };
+        // Keystrokes are small packets; Nagle's algorithm would delay them.
+        if let Err(error) = socket.set_nodelay(true) {
+            tracing::debug!(%error, "Could not disable Nagle's algorithm");
+        }
+        Ok(socket)
+    }
+
+    /// Verifies the server's key and authenticates over an open stream.
+    async fn establish(
+        &self,
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        endpoint: &Endpoint<'_>,
+        handler: ClientHandler,
+    ) -> Result<client::Handle<ClientHandler>, SshError> {
+        let (host, port) = (endpoint.host, endpoint.port);
+        let check = handler.host_key_check.clone();
+        let waiting = handler.waiting_for_user.subscribe();
+        let stream = Abortable::new(stream, self.established.clone());
+        let handshake = checked_handshake(
+            &check,
+            client::connect_stream(self.config.clone(), stream, handler),
+        );
+        let mut session = within_unpaused(self.limit(), waiting, handshake)
+            .await
+            .ok_or_else(|| {
+                SshError::TimedOut(format!("during the SSH handshake with {host}:{port}"))
+            })??;
+
+        Authenticator {
+            host,
+            port,
+            hop: endpoint.hop,
+            username: endpoint.username,
+            prompt: self.options.auth_prompt.as_ref(),
+            progress: self.options.progress.as_ref(),
+            reply_timeout: self.limit(),
+            answer_timeout: ANSWER_TIMEOUT,
+            abandoned: self.established.clone(),
+        }
+        .run(&mut session, &endpoint.auth)
+        .await?;
+        Ok(session)
+    }
+}
+
+fn client_config(options: &ConnectionOptions) -> client::Config {
+    let preferred = if options.enable_compression {
+        russh::Preferred {
+            compression: std::borrow::Cow::Owned(vec![
+                russh::compression::ZLIB,
+                russh::compression::ZLIB_LEGACY,
+                russh::compression::NONE,
+            ]),
+            ..Default::default()
+        }
+    } else {
+        russh::Preferred::default()
+    };
+    client::Config {
+        // Keep-alives let an idle connection notice that its peer is gone.
+        keepalive_interval: options
+            .keep_alive_interval_secs
+            .filter(|seconds| *seconds > 0)
+            .map(Duration::from_secs),
+        keepalive_max: options.keep_alive_max_count as usize,
+        preferred,
+        ..Default::default()
+    }
 }
 
 impl SshConnection {
@@ -465,7 +709,7 @@ impl SshConnection {
             session_info,
             auth_method,
             ConnectionOptions::default(),
-            Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            RemoteForwardMap::default(),
         )
         .await
     }
@@ -477,335 +721,100 @@ impl SshConnection {
         options: ConnectionOptions,
         remote_forwards: RemoteForwardMap,
     ) -> Result<Self, SshError> {
-        let preferred = if options.enable_compression {
-            russh::Preferred {
-                compression: std::borrow::Cow::Owned(vec![
-                    russh::compression::ZLIB,
-                    russh::compression::ZLIB_LEGACY,
-                    russh::compression::NONE,
-                ]),
-                ..Default::default()
-            }
-        } else {
-            russh::Preferred::default()
-        };
-
-        let config = client::Config {
-            keepalive_interval: options
-                .keep_alive_interval_secs
-                .map(std::time::Duration::from_secs),
-            keepalive_max: options.keep_alive_max_count as usize,
-            preferred,
-            ..Default::default()
-        };
-
-        #[cfg(unix)]
-        let x11_display = if session_info.x11_forwarding {
-            super::x11::X11Display::from_env().map(Arc::new)
-        } else {
-            None
-        };
-
-        let host_key_check = Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default()));
-
-        #[cfg(unix)]
-        let handler = if let Some(ref display) = x11_display {
-            let mut h = ClientHandler::with_x11(
-                session_info.host.clone(),
-                session_info.port,
-                remote_forwards.clone(),
-                display.clone(),
-            );
-            h.host_key_check = host_key_check.clone();
-            h.host_key_prompt = options.host_key_prompt.clone();
-            h.progress = options.progress.clone();
-            h.known_hosts = options.known_hosts.clone();
-            h
-        } else {
-            let mut h = ClientHandler::with_remote_forwards(
-                session_info.host.clone(),
-                session_info.port,
-                remote_forwards.clone(),
-            );
-            h.host_key_check = host_key_check.clone();
-            h.host_key_prompt = options.host_key_prompt.clone();
-            h.progress = options.progress.clone();
-            h.known_hosts = options.known_hosts.clone();
-            h
-        };
-        #[cfg(not(unix))]
-        let handler = {
-            let mut h = ClientHandler::with_remote_forwards(
-                session_info.host.clone(),
-                session_info.port,
-                remote_forwards.clone(),
-            );
-            h.host_key_check = host_key_check.clone();
-            h.host_key_prompt = options.host_key_prompt.clone();
-            h.progress = options.progress.clone();
-            h.known_hosts = options.known_hosts.clone();
-            h
-        };
-
-        let host = session_info.host.clone();
-        let port = session_info.port;
-        let username = session_info.username.clone();
-
-        let socket = tokio::time::timeout(
-            std::time::Duration::from_secs(options.connection_timeout_secs),
-            TcpStream::connect((&*host, port)),
+        Self::connect_route(
+            session_info,
+            auth_method,
+            options,
+            &HashMap::new(),
+            remote_forwards,
         )
         .await
-        .map_err(|_| SshError::Timeout)?
-        .map_err(|error| SshError::ConnectionFailed(error.to_string()))?;
-        let mut session = checked_handshake(
-            &host_key_check,
-            client::connect_stream(Arc::new(config), socket, handler),
-        )
-        .await?;
-
-        tracing::debug!(host = %host, port, "TCP connection established, authenticating");
-
-        report(options.progress.as_ref(), ConnectionPhase::Authenticating);
-        let auth_ok = match &auth_method {
-            AuthMethod::Password { password } => session
-                .authenticate_password(&session_info.username, password)
-                .await
-                .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                .success(),
-            AuthMethod::PublicKey {
-                key_path,
-                passphrase,
-            } => {
-                let key_pair = if let Some(pp) = passphrase {
-                    load_key_pair_with_passphrase(key_path, Some(pp.as_str()))?
-                } else {
-                    load_key_pair(key_path)?
-                };
-                let hash_alg = session
-                    .best_supported_rsa_hash()
-                    .await
-                    .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                    .flatten();
-                session
-                    .authenticate_publickey(
-                        &session_info.username,
-                        PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash_alg),
-                    )
-                    .await
-                    .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                    .success()
-            }
-            AuthMethod::KeyboardInteractive { responses } => {
-                let result = session
-                    .authenticate_keyboard_interactive_start(&session_info.username, None::<String>)
-                    .await
-                    .map_err(|e| SshError::AuthFailed(e.to_string()))?;
-
-                match result {
-                    client::KeyboardInteractiveAuthResponse::Success => true,
-                    client::KeyboardInteractiveAuthResponse::Failure { .. } => false,
-                    client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                        let answers: Vec<String> = prompts
-                            .iter()
-                            .enumerate()
-                            .map(|(i, _)| responses.get(i).cloned().unwrap_or_default())
-                            .collect();
-                        let result = session
-                            .authenticate_keyboard_interactive_respond(answers)
-                            .await
-                            .map_err(|e| SshError::AuthFailed(e.to_string()))?;
-                        matches!(result, client::KeyboardInteractiveAuthResponse::Success)
-                    }
-                }
-            }
-            AuthMethod::None => session
-                .authenticate_none(&session_info.username)
-                .await
-                .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                .success(),
-        };
-
-        if !auth_ok {
-            tracing::warn!(host = %host, port, username = %username, "Authentication rejected");
-            return Err(SshError::AuthFailed("Authentication rejected".to_string()));
-        }
-
-        tracing::info!(host = %host, port, username = %username, "SSH connection established");
-
-        Ok(Self {
-            handle: Some(Arc::new(session)),
-            jump_handles: Vec::new(),
-            session_info,
-            connected: true,
-            remote_forwards,
-            #[cfg(unix)]
-            x11_display,
-            host_key_check,
-        })
     }
 
-    /// Connects to an SSH server through an HTTP or SOCKS5 proxy.
-    pub async fn connect_via_proxy(
+    /// The one path for direct, proxied and jump-host connections.
+    pub(crate) async fn connect_route(
         session_info: SessionInfo,
         auth_method: AuthMethod,
-        proxy: super::proxy::ProxyConfig,
         options: ConnectionOptions,
+        jump_credentials: &HashMap<String, String>,
         remote_forwards: RemoteForwardMap,
     ) -> Result<Self, SshError> {
-        let preferred = if options.enable_compression {
-            russh::Preferred {
-                compression: std::borrow::Cow::Owned(vec![
-                    russh::compression::ZLIB,
-                    russh::compression::ZLIB_LEGACY,
-                    russh::compression::NONE,
-                ]),
-                ..Default::default()
-            }
-        } else {
-            russh::Preferred::default()
-        };
-
-        let config = client::Config {
-            keepalive_interval: options
-                .keep_alive_interval_secs
-                .map(std::time::Duration::from_secs),
-            keepalive_max: options.keep_alive_max_count as usize,
-            preferred,
-            ..Default::default()
-        };
+        let jumps: Vec<JumpHost> = JumpHostTunnel::route(&session_info)?;
+        if options.proxy.is_some() && !jumps.is_empty() {
+            return Err(SshError::ProxyError(
+                "Combining a proxy and jump hosts is not supported".into(),
+            ));
+        }
+        if options.proxy.is_none() && session_info.proxy_type != crate::session::ProxyType::None {
+            return Err(SshError::ProxyError(
+                "The configured proxy was not resolved".into(),
+            ));
+        }
 
         #[cfg(unix)]
         let x11_display = if session_info.x11_forwarding {
-            super::x11::X11Display::from_env().map(Arc::new)
+            super::x11::X11Display::for_forwarding().map(Arc::new)
         } else {
             None
         };
 
-        let host_key_check = Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default()));
-
-        #[cfg(unix)]
-        let handler = if let Some(ref display) = x11_display {
-            let mut h = ClientHandler::with_x11(
-                session_info.host.clone(),
-                session_info.port,
-                remote_forwards.clone(),
-                display.clone(),
-            );
-            h.host_key_check = host_key_check.clone();
-            h.host_key_prompt = options.host_key_prompt.clone();
-            h.progress = options.progress.clone();
-            h.known_hosts = options.known_hosts.clone();
-            h
-        } else {
-            let mut h = ClientHandler::with_remote_forwards(
-                session_info.host.clone(),
-                session_info.port,
-                remote_forwards.clone(),
-            );
-            h.host_key_check = host_key_check.clone();
-            h.host_key_prompt = options.host_key_prompt.clone();
-            h.progress = options.progress.clone();
-            h.known_hosts = options.known_hosts.clone();
-            h
-        };
-        #[cfg(not(unix))]
-        let handler = {
-            let mut h = ClientHandler::with_remote_forwards(
-                session_info.host.clone(),
-                session_info.port,
-                remote_forwards.clone(),
-            );
-            h.host_key_check = host_key_check.clone();
-            h.host_key_prompt = options.host_key_prompt.clone();
-            h.progress = options.progress.clone();
-            h.known_hosts = options.known_hosts.clone();
-            h
+        // Returning early or being dropped leaves this false, which tears down
+        // every socket and session task of the attempt.
+        let (established, watching) = watch::channel(false);
+        let route = Route {
+            options: &options,
+            config: Arc::new(client_config(&options)),
+            established: watching,
         };
 
-        let tcp_stream = tokio::time::timeout(
-            std::time::Duration::from_secs(options.connection_timeout_secs),
-            super::proxy::connect_via_proxy(&session_info.host, session_info.port, &proxy),
-        )
-        .await
-        .map_err(|_| SshError::Timeout)?
-        .map_err(|error| SshError::ProxyError(error.to_string()))?;
-
-        let mut session = checked_handshake(
-            &host_key_check,
-            client::connect_stream(Arc::new(config), tcp_stream, handler),
-        )
-        .await?;
-
-        report(options.progress.as_ref(), ConnectionPhase::Authenticating);
-        let auth_ok = match &auth_method {
-            AuthMethod::Password { password } => session
-                .authenticate_password(&session_info.username, password)
-                .await
-                .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                .success(),
-            AuthMethod::PublicKey {
-                key_path,
-                passphrase,
-            } => {
-                let key_pair = if let Some(pp) = passphrase {
-                    load_key_pair_with_passphrase(key_path, Some(pp.as_str()))?
-                } else {
-                    load_key_pair(key_path)?
-                };
-                let hash_alg = session
-                    .best_supported_rsa_hash()
-                    .await
-                    .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                    .flatten();
-                session
-                    .authenticate_publickey(
-                        &session_info.username,
-                        PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash_alg),
-                    )
-                    .await
-                    .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                    .success()
-            }
-            AuthMethod::KeyboardInteractive { responses } => {
-                let result = session
-                    .authenticate_keyboard_interactive_start(&session_info.username, None::<String>)
-                    .await
-                    .map_err(|e| SshError::AuthFailed(e.to_string()))?;
-
-                match result {
-                    client::KeyboardInteractiveAuthResponse::Success => true,
-                    client::KeyboardInteractiveAuthResponse::Failure { .. } => false,
-                    client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                        let answers: Vec<String> = prompts
-                            .iter()
-                            .enumerate()
-                            .map(|(i, _)| responses.get(i).cloned().unwrap_or_default())
-                            .collect();
-                        let result = session
-                            .authenticate_keyboard_interactive_respond(answers)
-                            .await
-                            .map_err(|e| SshError::AuthFailed(e.to_string()))?;
-                        matches!(result, client::KeyboardInteractiveAuthResponse::Success)
-                    }
-                }
-            }
-            AuthMethod::None => session
-                .authenticate_none(&session_info.username)
-                .await
-                .map_err(|e| SshError::AuthFailed(e.to_string()))?
-                .success(),
-        };
-
-        if !auth_ok {
-            return Err(SshError::AuthFailed("Authentication rejected".to_string()));
+        let mut hops: Vec<client::Handle<ClientHandler>> = Vec::with_capacity(jumps.len());
+        for (index, jump) in jumps.iter().enumerate() {
+            let endpoint = Endpoint {
+                host: &jump.host,
+                port: jump.port,
+                username: &jump.username,
+                hop: Some(index + 1),
+                auth: JumpHostTunnel::auth_method(jump, jump_credentials)?,
+            };
+            let handler = route.handler(&endpoint, RemoteForwardMap::default());
+            let session = route.open(hops.last(), &endpoint, handler).await?;
+            hops.push(session);
         }
+
+        let target = Endpoint {
+            host: &session_info.host,
+            port: session_info.port,
+            username: &session_info.username,
+            hop: None,
+            auth: auth_method,
+        };
+        // Server-initiated channels (-R and X11) arrive on the target's handler.
+        let handler = route.handler(&target, remote_forwards.clone());
+        #[cfg(unix)]
+        let handler = {
+            let mut handler = handler;
+            handler.x11_display = x11_display.clone();
+            handler
+        };
+        let host_key_check = handler.host_key_check.clone();
+        let closed = handler.closed_signal();
+        let session = route.open(hops.last(), &target, handler).await?;
+        established.send_replace(true);
+
+        tracing::info!(
+            host = %session_info.host,
+            port = session_info.port,
+            username = %session_info.username,
+            hops = hops.len(),
+            "SSH connection established"
+        );
 
         Ok(Self {
             handle: Some(Arc::new(session)),
-            jump_handles: Vec::new(),
+            jump_handles: hops,
             session_info,
             connected: true,
+            closed,
             remote_forwards,
             #[cfg(unix)]
             x11_display,
@@ -853,26 +862,10 @@ impl SshConnection {
     }
 }
 
-/// Loads an SSH private key from disk without a passphrase.
-fn load_key_pair(path: &std::path::Path) -> Result<PrivateKey, SshError> {
-    let path_str = path.to_string_lossy().to_string();
-    load_secret_key(&path_str, None)
-        .map_err(|e| SshError::AuthFailed(format!("Failed to load key '{}': {}", path_str, e)))
-}
-
-/// Loads an SSH private key from disk with an optional passphrase.
-fn load_key_pair_with_passphrase(
-    path: &std::path::Path,
-    passphrase: Option<&str>,
-) -> Result<PrivateKey, SshError> {
-    let path_str = path.to_string_lossy().to_string();
-    load_secret_key(&path_str, passphrase)
-        .map_err(|e| SshError::AuthFailed(format!("Failed to load key '{}': {}", path_str, e)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use russh::keys::PrivateKey;
 
     #[tokio::test]
     async fn ssh_waits_for_host_key_decision_before_password_authentication() {
@@ -1001,6 +994,8 @@ mod tests {
             progress: None,
             known_hosts: None,
             proxy: None,
+            auth_prompt: None,
+            resolver: None,
         };
         let cloned = opts.clone();
         assert_eq!(cloned.keep_alive_interval_secs, Some(120));
@@ -1030,7 +1025,7 @@ mod tests {
 
     #[test]
     fn test_client_handler_with_remote_forwards() {
-        let map: RemoteForwardMap = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let map = RemoteForwardMap::default();
         let handler = ClientHandler::with_remote_forwards("example.com".to_string(), 22, map);
         assert_eq!(handler.host, "example.com");
         assert_eq!(handler.port, 22);

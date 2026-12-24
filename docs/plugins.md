@@ -52,7 +52,7 @@ file asks again.
 | Permission | Effect |
 |---|---|
 | `notifications` | Call `slopssh.notify` to show a toast, labelled with the plugin name |
-| `connection-events` | Receive `on_event` when a saved profile connects or is disconnected by the user |
+| `connection-events` | Receive `on_event` when a saved profile connects or its connection ends |
 
 There is no way to run commands, read credentials, see terminal input or output,
 open files or sockets, or draw UI. There is no WASI.
@@ -66,7 +66,11 @@ A connection event is exactly:
 `state` is `connected` or `disconnected`. `profile` is the name you gave the saved
 profile. If that name contains the host or user name, or `@`, `.` or `:`, the
 guest receives `SSH session` instead. A name that identifies a server some other
-way is passed on as written. A lost connection raises no event.
+way is passed on as written.
+
+`disconnected` is sent when you disconnect and when a connection is lost, and the
+guest cannot tell which it was. Reconnecting over a live connection sends only
+`connected`. Nothing is sent while the app quits.
 
 ## Manifest
 

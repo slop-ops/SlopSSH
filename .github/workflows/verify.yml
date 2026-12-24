@@ -92,6 +92,18 @@ jobs:
           sudo install -d -m 0755 /run/sshd
           python3 scripts/run-openssh-fixture.py
 
+      - name: Run route, authentication and forwarding fixture
+        if: runner.os == 'Linux'
+        run: python3 scripts/run-routes-fixture.py
+
+      - name: Run file transfer fixture
+        if: runner.os == 'Linux'
+        run: python3 scripts/run-sftp-files-fixture.py
+
+      - name: Run remote tools fixture
+        if: runner.os == 'Linux'
+        run: python3 scripts/run-tools-fixture.py
+
       - name: Run frontend tests
         working-directory: frontend
         run: npm test

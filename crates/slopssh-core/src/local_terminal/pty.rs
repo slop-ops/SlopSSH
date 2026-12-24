@@ -20,6 +20,20 @@ use crate::terminal::{
 const DRAIN_IDLE: Duration = Duration::from_millis(200);
 /// Output still forwarded after the shell ended. The PTY buffer is far smaller.
 const DRAIN_LIMIT: usize = 1024 * 1024;
+/// How often the shell is checked for its end. On Unix the end of its output
+/// prompts a check at once, so this only matters when a background process keeps
+/// the PTY open. ConPTY gives no such sign.
+const STATUS_INTERVAL: Duration = Duration::from_millis(if cfg!(unix) { 500 } else { 50 });
+
+enum PtyEvent {
+    Output(Vec<u8>),
+    Exit(TerminalExit),
+}
+
+enum StatusRequest {
+    Check,
+    Stop,
+}
 
 #[cfg(windows)]
 fn default_shell() -> PathBuf {
@@ -65,8 +79,11 @@ fn default_shell() -> PathBuf {
 pub struct LocalTerminalSession {
     input: InputSender,
     master: Box<dyn MasterPty + Send>,
-    stop: mpsc::Sender<()>,
+    stop: mpsc::Sender<StatusRequest>,
     cancelled: Arc<AtomicBool>,
+    /// Closing it wakes the thread that reads the PTY.
+    #[cfg(unix)]
+    _reading: std::io::PipeWriter,
     control: Arc<TerminalControl>,
     #[cfg(all(test, windows))]
     child_pid: u32,
@@ -149,7 +166,12 @@ impl LocalTerminalSession {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop_reading = cancelled.clone();
         // Bounded, so a paused terminal holds back the shell through the PTY.
-        let (output, queued_output) = mpsc::sync_channel(16);
+        let (output, events) = mpsc::sync_channel(16);
+        let exits = output.clone();
+        let (stop, status_requests) = mpsc::channel();
+        let output_ended = stop.clone();
+        #[cfg(unix)]
+        let (woken, reading) = std::io::pipe()?;
         std::thread::spawn(move || {
             let mut buffer = [0; 8192];
             loop {
@@ -158,14 +180,19 @@ impl LocalTerminalSession {
                 }
                 #[cfg(unix)]
                 {
-                    use nix::poll::{PollFd, PollFlags, poll};
+                    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
                     use std::os::fd::AsFd;
 
-                    let mut events = [PollFd::new(poll_fd.as_fd(), PollFlags::POLLIN)];
-                    match poll(&mut events, 75u16) {
-                        Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
-                        Ok(_) => {}
+                    let mut ready = [
+                        PollFd::new(poll_fd.as_fd(), PollFlags::POLLIN),
+                        PollFd::new(woken.as_fd(), PollFlags::POLLIN),
+                    ];
+                    match poll(&mut ready, PollTimeout::NONE) {
+                        Err(nix::errno::Errno::EINTR) => continue,
                         Err(_) => break,
+                        // The session is gone.
+                        Ok(_) if ready[1].any() != Some(false) => break,
+                        Ok(_) => {}
                     }
                 }
                 match reader.read(&mut buffer) {
@@ -173,17 +200,17 @@ impl LocalTerminalSession {
                     Ok(n) => {
                         tracing::trace!(target: LATENCY, bytes = n, "output receipt");
                         // Fails after the exit report: leftover processes are drained.
-                        let _ = output.send(buffer[..n].to_vec());
+                        let _ = output.send(PtyEvent::Output(buffer[..n].to_vec()));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
+            let _ = output_ended.send(StatusRequest::Check);
         });
 
-        let (stop, stop_requested) = mpsc::channel();
-        let (status, exit_status) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
+            let mut output_ended = false;
             let exit = loop {
                 match child.try_wait() {
                     Ok(Some(status)) => break exit_report(&status),
@@ -195,10 +222,15 @@ impl LocalTerminalSession {
                     }
                     Ok(None) => {}
                 }
-                if !matches!(
-                    stop_requested.recv_timeout(Duration::from_millis(50)),
-                    Err(RecvTimeoutError::Timeout)
-                ) {
+                // The output ends a moment before the shell can be reaped.
+                let request = if output_ended {
+                    status_requests.recv_timeout(Duration::from_millis(50))
+                } else {
+                    status_requests.recv_timeout(STATUS_INTERVAL)
+                };
+                if matches!(request, Ok(StatusRequest::Check)) {
+                    output_ended = true;
+                } else if !matches!(request, Err(RecvTimeoutError::Timeout)) {
                     // Close the job before waiting so descendants cannot hold the PTY open.
                     #[cfg(windows)]
                     drop(job);
@@ -210,19 +242,19 @@ impl LocalTerminalSession {
             };
             #[cfg(windows)]
             drop(job);
-            let _ = status.send(exit);
+            let _ = exits.send(PtyEvent::Exit(exit));
         });
 
-        let events = control.clone();
-        std::thread::spawn(move || {
-            deliver(&events, &queued_output, &exit_status, on_data, on_exit)
-        });
+        let gate = control.clone();
+        std::thread::spawn(move || deliver(&gate, &events, on_data, on_exit));
 
         Ok(Self {
             input,
             master: pair.master,
             stop,
             cancelled,
+            #[cfg(unix)]
+            _reading: reading,
             control,
             #[cfg(all(test, windows))]
             child_pid,
@@ -265,25 +297,23 @@ fn exit_report(status: &ExitStatus) -> TerminalExit {
 }
 
 /// Forwards output under flow control and reports the exit after the last chunk.
+/// Without an exit report the session was dropped, which ends both senders.
 fn deliver(
     control: &TerminalControl,
-    output: &Receiver<Vec<u8>>,
-    exit_status: &Receiver<TerminalExit>,
+    events: &Receiver<PtyEvent>,
     mut on_data: impl FnMut(Vec<u8>),
     on_exit: impl FnOnce(TerminalExit),
 ) {
     let mut exit = None;
     let mut drained = 0;
-    let mut last_output = Instant::now();
     while !control.is_silenced() {
-        if exit.is_none() {
-            exit = exit_status.try_recv().ok();
-            if exit.is_some() {
-                last_output = Instant::now();
-            }
-        }
-        match output.recv_timeout(Duration::from_millis(50)) {
-            Ok(chunk) => {
+        let event = if exit.is_none() {
+            events.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            events.recv_timeout(DRAIN_IDLE)
+        };
+        match event {
+            Ok(PtyEvent::Output(chunk)) => {
                 let received = Instant::now();
                 control.wait_resumed();
                 if exit.is_some() {
@@ -293,18 +323,9 @@ fn deliver(
                 if drained > DRAIN_LIMIT {
                     break;
                 }
-                last_output = Instant::now();
             }
-            Err(RecvTimeoutError::Timeout) => {
-                if exit.is_some() && last_output.elapsed() >= DRAIN_IDLE {
-                    break;
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                // Fails only when the session was dropped.
-                exit = exit.or_else(|| exit_status.recv().ok());
-                break;
-            }
+            Ok(PtyEvent::Exit(report)) => exit = Some(report),
+            Err(_) => break,
         }
     }
     if let Some(exit) = exit {
@@ -328,7 +349,7 @@ impl Drop for LocalTerminalSession {
             };
             let _ = killpg(Pid::from_raw(group), Signal::SIGHUP);
         }
-        let _ = self.stop.send(());
+        let _ = self.stop.send(StatusRequest::Stop);
     }
 }
 

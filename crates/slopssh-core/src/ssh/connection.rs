@@ -479,6 +479,22 @@ impl client::Handler for ClientHandler {
         Ok(approved)
     }
 
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(info) => {
+                tracing::info!(host = %self.host, reason = ?info.reason_code, "Server disconnected");
+                Ok(())
+            }
+            client::DisconnectReason::Error(error) => {
+                tracing::warn!(host = %self.host, %error, "SSH connection ended");
+                Err(error)
+            }
+        }
+    }
+
     // Every other kind of server-opened channel is refused by russh's defaults.
     async fn server_channel_open_forwarded_tcpip(
         &mut self,

@@ -13,8 +13,9 @@ use super::connection::{ClientHandler, SshError};
 use crate::terminal::{ExitReason, Input, LATENCY, TerminalControl, TerminalExit, input_queue};
 
 /// Output kept while the frontend is behind. Once this is full the channel is no
-/// longer read, so its SSH window closes and only this shell waits.
-const BACKLOG_LIMIT: usize = 8 * 1024 * 1024;
+/// longer read, so its SSH window closes and only this shell waits. All of it is
+/// still shown after Ctrl+C, so it is small.
+const BACKLOG_LIMIT: usize = 64 * 1024;
 /// The most output delivered at once. russh joins packets that arrive together.
 const MAX_PIECE: usize = 32 * 1024;
 

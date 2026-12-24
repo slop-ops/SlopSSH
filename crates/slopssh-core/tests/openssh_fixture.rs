@@ -312,7 +312,8 @@ impl Shell {
                     acknowledge(data.len());
                     output.extend(data);
                     if wanted.is_some_and(|wanted| {
-                        output.windows(wanted.len()).any(|w| w == wanted.as_bytes())
+                        wanted.is_empty()
+                            || output.windows(wanted.len()).any(|w| w == wanted.as_bytes())
                     }) {
                         return (output, None);
                     }
@@ -457,4 +458,58 @@ async fn shares_one_transport_between_shells_and_sftp() {
     })
     .await
     .expect("OpenSSH fixture timed out");
+}
+
+/// Restoring a split tab opens all of a host's shells the moment it connects.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "start the disposable servers with scripts/run-openssh-fixture.py"]
+async fn shells_opened_at_the_same_moment_all_start() {
+    fn variable(name: &str) -> String {
+        std::env::var(name).expect("run through scripts/run-openssh-fixture.py")
+    }
+    let mut manager = SessionManager::new();
+    for round in 0..30 {
+        let session = SessionInfo {
+            id: "openssh-burst".into(),
+            host: "127.0.0.1".into(),
+            port: variable("SLOP_FIXTURE_TARGET_PORT").parse().unwrap(),
+            username: variable("SLOP_FIXTURE_USERNAME"),
+            ..Default::default()
+        };
+        let auth = AuthMethod::PublicKey {
+            key_path: variable("SLOP_FIXTURE_KEY").into(),
+            passphrase: None,
+        };
+        let options = ConnectionOptions {
+            known_hosts: Some(
+                PathBuf::from(variable("SLOP_FIXTURE_KNOWN_HOSTS"))
+                    .with_file_name("known_hosts_burst"),
+            ),
+            host_key_prompt: Some(HostKeyPrompt(Arc::new(|_| {
+                Box::pin(async { HostKeyDecision::TrustOnce })
+            }))),
+            ..Default::default()
+        };
+        manager
+            .connect_with_options(session, auth, options, &HashMap::new())
+            .await
+            .unwrap();
+        // The fixture servers allow three sessions per connection.
+        let opened = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(
+                Shell::open(&manager, "openssh-burst", "1"),
+                Shell::open(&manager, "openssh-burst", "2"),
+                Shell::open(&manager, "openssh-burst", "3"),
+            )
+        })
+        .await
+        .unwrap();
+        for shell in [opened.0, opened.1, opened.2] {
+            let mut shell = shell.unwrap_or_else(|error| panic!("round {round}: {error}"));
+            // A prompt, whatever it looks like, and no exit.
+            let (_, exit) = shell.read(Some(""), |_| {}).await;
+            assert!(exit.is_none(), "round {round}: {exit:?}");
+        }
+        manager.disconnect("openssh-burst").await.unwrap();
+    }
 }

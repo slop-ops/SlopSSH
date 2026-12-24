@@ -65,6 +65,26 @@ test('opens three local tabs and cycles both ways from the keyboard', async ({ p
   await expect.poll(async () => (await opened(page)).length).toBe(4)
 })
 
+test('gives the next key to the pane a shortcut moved to, without waiting for a frame', async ({ page }) => {
+  await newTab(page, 1)
+  await page.keyboard.press('Control+Shift+D')
+  await expect.poll(async () => (await opened(page)).length).toBe(2)
+  const channels = await opened(page)
+  await expect(page.locator('.pane[data-focused] .xterm-helper-textarea')).toBeFocused()
+  // No frame is drawn from here on, as when the webview is busy with output.
+  await page.evaluate(() => {
+    window.requestAnimationFrame = () => 0
+  })
+
+  await page.keyboard.press('Control+Shift+ArrowLeft')
+  await page.keyboard.type('a')
+  await page.keyboard.press('Control+Shift+ArrowRight')
+  await page.keyboard.type('b')
+
+  await expect.poll(() => typed(page, channels[0])).toBe('a')
+  expect(await typed(page, channels[1])).toBe('b')
+})
+
 test('sends shell editing keys to the shell without closing anything', async ({ page }) => {
   await newTab(page, 1)
   const keys = ['Control+W', 'Control+C', 'Control+D', 'Control+R', 'Control+L', 'Control+S', 'Escape', 'Tab']

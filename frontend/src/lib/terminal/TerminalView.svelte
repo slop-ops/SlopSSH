@@ -278,6 +278,9 @@
 
   $effect(() => {
     if (!isActive || !terminal) return
+    // Focus moves now, not with the next frame: a key pressed right behind the
+    // shortcut that switched panes must not reach the previous shell.
+    if (terminalEl?.offsetParent && !isModalOpen()) untrack(() => terminal?.focus())
     const frame = requestAnimationFrame(() => {
       if (!terminalEl || terminalEl.offsetParent === null) return
       fit()

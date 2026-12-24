@@ -253,7 +253,7 @@ class Sshd:
             f'Port {self.port}\nListenAddress 127.0.0.1\nHostKey "{key}"\n'
             f'AuthorizedKeysFile "{client_key}.pub"\nPidFile "{root / name}.pid"\n'
             "StrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
-            "MaxSessions 20\nMaxStartups 100\nPrintMotd no\nPrintLastLog no\n"
+            "MaxSessions 20\nMaxStartups 100\nPrintMotd no\n"
             "PerSourcePenalties no\nSubsystem sftp internal-sftp\n")
         self.binary = shutil.which("sshd") or "/usr/sbin/sshd"
         self.log = root / f"{name}.log"

@@ -350,8 +350,10 @@ export function createTerminalController(adapter: TerminalAdapter, options: Cont
     /** Starts a new shell on the same channel after an exit or failed launch. */
     restart(openOptions?: OpenOptions) {
       if (state.phase !== 'exited' && state.phase !== 'failed') return Promise.resolve()
-      // Leave whatever mode the dead program set; scrollback is kept.
-      enqueueOutput('\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?2004l\x1b[!p')
+      // Leave whatever mode the dead program set; scrollback is kept. Leaving the
+      // alternate screen restores a saved cursor, so save one first: at a shell
+      // prompt that would otherwise be the top left corner, over the old output.
+      enqueueOutput('\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?2004l\x1b[!p')
       return open(openOptions)
     },
     send,

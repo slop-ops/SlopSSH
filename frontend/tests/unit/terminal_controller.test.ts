@@ -343,6 +343,36 @@ describe('terminal lifecycle', () => {
     expect(controller.state.phase).toBe('running')
   })
 
+  it.each([
+    ['at a shell prompt', ''],
+    ['inside a full-screen program', '\x1b[?1049h\x1b[5;9Hvim'],
+  ])('keeps the old output above the new shell when it died %s', async (_, last) => {
+    const terminal = new Terminal({ cols: 40, rows: 10, allowProposedApi: true })
+    const adapter = fakeAdapter()
+    const controller = createTerminalController(adapter, {
+      terminal,
+      describeExit: () => 'Connection lost',
+    })
+    const parsed = () => new Promise<void>((resolve) => setTimeout(() => terminal.write('', resolve), 80))
+    await controller.open()
+    adapter.output!(encoder.encode(`first\r\nsecond\r\n${last}`))
+    await parsed()
+    adapter.exit!(exit('transport_lost'))
+    await parsed()
+    await controller.restart()
+    adapter.output!(encoder.encode('fresh prompt'))
+    await parsed()
+
+    const buffer = terminal.buffer.active
+    const lines = Array.from({ length: buffer.length }, (_, row) =>
+      buffer.getLine(row)!.translateToString(true),
+    ).filter(Boolean)
+    expect(buffer.type).toBe('normal')
+    expect(lines.slice(0, 2)).toEqual(['first', 'second'])
+    expect(lines.at(-1)).toBe('fresh prompt')
+    controller.dispose()
+  })
+
   it('shows a failed launch and can retry with other options', async () => {
     const { adapter, surface, controller } = setup()
     adapter.open.mockRejectedValueOnce('no such shell')

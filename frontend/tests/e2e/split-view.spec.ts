@@ -46,12 +46,10 @@ test('keeps surviving panes mounted through split, move, zoom and close', async 
   await expect(page.locator('.pane')).toHaveCount(2)
 
   await expect(firstBody).toHaveValue('kept output')
-  expect(await log(page)).toEqual([
-    `mount ${first}`,
-    `mount ${second}`,
-    `mount ${third}`,
-    `unmount ${second}`,
-  ])
+  // Panes created in one tick mount in id order, so only the set of mounts is fixed.
+  const events = await log(page)
+  expect(events.slice(0, 3).sort()).toEqual([first, second, third].map((id) => `mount ${id}`).sort())
+  expect(events.slice(3)).toEqual([`unmount ${second}`])
 })
 
 test('resizes with the keyboard and the pointer without remounting', async ({ page }) => {

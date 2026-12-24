@@ -83,9 +83,7 @@ impl RemoteExecutor {
         // Opening is not raced against `cancel`: an abandoned open request
         // would leave a channel on the server that nobody closes.
         let mut channel = tokio::select! {
-            opened = handle.channel_open_session() => {
-                opened.map_err(|e| SshError::ChannelError(e.to_string()))?
-            }
+            opened = crate::ssh::channel::open_session_channel(handle) => opened?,
             _ = &mut deadline => return Err(SshError::Timeout),
         };
 

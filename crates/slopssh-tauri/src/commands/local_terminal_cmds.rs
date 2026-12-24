@@ -1,5 +1,5 @@
 use base64::Engine;
-use tauri::{Emitter, State};
+use tauri::State;
 
 use crate::AppState;
 
@@ -20,22 +20,7 @@ pub async fn local_terminal_open(
         .reserve(channel_id.clone())
         .map_err(|error| error.to_string())?;
 
-    let output_window = app.clone();
-    let output_channel = format!("terminal-output-{channel_id}");
-    let exit_channel = format!("local-terminal-exit-{channel_id}");
-    let output_launch = launch.clone();
-    let exit_launch = launch.clone();
-    let on_data = move |data: Vec<u8>| {
-        if !output_launch.is_cancelled() {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
-            let _ = output_window.emit(&output_channel, encoded);
-        }
-    };
-    let on_exit = move |code: Option<u32>| {
-        if !exit_launch.is_cancelled() {
-            let _ = app.emit(&exit_channel, code);
-        }
-    };
+    let (on_data, on_exit) = super::ssh_cmds::terminal_events(app, &channel_id);
     let profile = if use_system_shell.unwrap_or(false) {
         Default::default()
     } else {
@@ -49,7 +34,12 @@ pub async fn local_terminal_open(
             return Err("Local terminal launch was cancelled".to_owned());
         }
         let session = slopssh_core::local_terminal::pty::LocalTerminalSession::new(
-            &profile, cols, rows, on_data, on_exit,
+            &profile,
+            cols,
+            rows,
+            worker_launch.control(),
+            on_data,
+            on_exit,
         )
         .map_err(|error| error.to_string())?;
         let completed = registry
@@ -73,50 +63,47 @@ pub async fn local_terminal_open(
     result
 }
 
+// Synchronous for the same reason as the SSH shell commands: order and no waiting.
+
 #[tauri::command]
-pub async fn local_terminal_write(
+pub fn local_terminal_write(
     state: State<'_, AppState>,
     channel_id: String,
     data: String,
 ) -> Result<(), String> {
-    tracing::debug!(channel_id = %channel_id, "local_terminal_write");
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(&data)
         .map_err(|e| e.to_string())?;
-    let mut local = state.local_terminal.lock().map_err(|e| e.to_string())?;
+    let local = state.local_terminal.lock().map_err(|e| e.to_string())?;
     local
         .write(&channel_id, &decoded)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn local_terminal_resize(
+pub fn local_terminal_resize(
     state: State<'_, AppState>,
     channel_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    tracing::debug!(channel_id = %channel_id, cols, rows, "local_terminal_resize");
-    let local = state.local_terminal.lock().map_err(|e| e.to_string())?;
+    let mut local = state.local_terminal.lock().map_err(|e| e.to_string())?;
     local
         .resize(&channel_id, cols, rows)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn local_terminal_close(
-    state: State<'_, AppState>,
-    channel_id: String,
-) -> Result<(), String> {
+pub fn local_terminal_close(state: State<'_, AppState>, channel_id: String) -> Result<(), String> {
     tracing::debug!(channel_id = %channel_id, "local_terminal_close");
     let session = state
         .local_terminal
         .lock()
         .map_err(|e| e.to_string())?
         .remove(&channel_id);
-    tokio::task::spawn_blocking(move || drop(session))
-        .await
-        .map_err(|e| e.to_string())
+    // Closing a PTY can block on Windows.
+    tauri::async_runtime::spawn_blocking(move || drop(session));
+    Ok(())
 }
 
 #[tauri::command]

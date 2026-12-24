@@ -25,9 +25,9 @@ use commands::{
     sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir, sftp_read_file, sftp_remove,
     sftp_rename, sftp_stat, sftp_write_file, signal_remote_process, ssh_close_shell, ssh_connect,
     ssh_disconnect, ssh_is_connected, ssh_open_shell, ssh_resize_shell, ssh_write_shell,
-    tool_cancel, tool_capabilities, tool_log_page, tool_log_search, tool_snapshot, transfer_cancel,
-    transfer_clear_completed, transfer_download, transfer_list, transfer_upload, update_session,
-    update_snippet, update_tray_tooltip, workspace_load, workspace_save,
+    terminal_ack, tool_cancel, tool_capabilities, tool_log_page, tool_log_search, tool_snapshot,
+    transfer_cancel, transfer_clear_completed, transfer_download, transfer_list, transfer_upload,
+    update_session, update_snippet, update_tray_tooltip, workspace_load, workspace_save,
 };
 use state::AppState;
 
@@ -108,6 +108,7 @@ pub fn run() {
             ssh_write_shell,
             ssh_resize_shell,
             ssh_close_shell,
+            terminal_ack,
             decide_host_key,
             sftp_connect,
             sftp_disconnect,

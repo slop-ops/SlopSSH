@@ -34,7 +34,7 @@ def start_server(root, name, sshd, user, client_key, stack, extra=""):
         f'Port {port}\nListenAddress 127.0.0.1\nHostKey "{key}"\n'
         f'AuthorizedKeysFile "{client_key}.pub"\nPidFile "{root / name}.pid"\n'
         f"AllowUsers {user}\nStrictModes no\nPasswordAuthentication no\n"
-        "KbdInteractiveAuthentication no\nAllowTcpForwarding local\n"
+        "KbdInteractiveAuthentication no\nAllowTcpForwarding local\nMaxSessions 3\n"
         + ("UsePAM yes\n" if os.environ.get("GITHUB_ACTIONS") == "true" else "")
         + "PrintMotd no\nSubsystem sftp internal-sftp\n" + extra,
         encoding="utf-8",
@@ -79,6 +79,7 @@ def main():
         env.update(
             SLOP_FIXTURE_JUMP_PORT=jump_port,
             SLOP_FIXTURE_TARGET_PORT=target_port,
+            SLOP_FIXTURE_TARGET_LOG=str(root / "target.log"),
             SLOP_FIXTURE_JUMP_FINGERPRINT=jump_fingerprint,
             SLOP_FIXTURE_TARGET_FINGERPRINT=target_fingerprint,
             SLOP_FIXTURE_USERNAME=user,
@@ -90,7 +91,8 @@ def main():
         )
         subprocess.run(
             ["cargo", "test", "--locked", "-p", "slopssh-core",
-             "--test", "openssh_fixture", "--", "--ignored"],
+             # One test at a time, so that logins in the server log can be counted.
+             "--test", "openssh_fixture", "--", "--ignored", "--test-threads=1"],
             env=env,
             check=True,
         )

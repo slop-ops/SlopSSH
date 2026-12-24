@@ -3,11 +3,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use russh_sftp::client::SftpSession;
+use sha2::{Digest, Sha256};
 use slopssh_core::session::{AuthType, info::SessionInfo};
 use slopssh_core::ssh::auth::AuthMethod;
 use slopssh_core::ssh::connection::{ConnectionOptions, HostKeyDecision, HostKeyPrompt, SshError};
 use slopssh_core::ssh::jump_host::JumpHost;
 use slopssh_core::ssh::session_manager::SessionManager;
+use slopssh_core::terminal::{ExitReason, TerminalExit};
 
 #[tokio::test]
 #[ignore = "start the disposable servers with scripts/run-openssh-fixture.py"]
@@ -261,4 +263,182 @@ async fn verifies_ssh_after_http_connect_and_socks_authentication() {
             .unwrap()
             .unwrap();
     }
+}
+
+enum ShellEvent {
+    Output(Vec<u8>),
+    Exit(TerminalExit),
+}
+
+struct Shell(tokio::sync::mpsc::UnboundedReceiver<ShellEvent>);
+
+impl Shell {
+    async fn open(
+        manager: &SessionManager,
+        session: &str,
+        channel: &str,
+    ) -> Result<Self, SshError> {
+        let (events, received) = tokio::sync::mpsc::unbounded_channel();
+        let exits = events.clone();
+        manager
+            .prepare_shell(session, channel, 80, 24)?
+            .open(
+                move |data| {
+                    let _ = events.send(ShellEvent::Output(data));
+                },
+                move |exit| {
+                    let _ = exits.send(ShellEvent::Exit(exit));
+                },
+            )
+            .await?;
+        Ok(Self(received))
+    }
+
+    /// Reads until `wanted` appears or, with `None`, until the exit report.
+    async fn read(
+        &mut self,
+        wanted: Option<&str>,
+        acknowledge: impl Fn(usize),
+    ) -> (Vec<u8>, Option<TerminalExit>) {
+        let mut output = Vec::new();
+        loop {
+            match self
+                .0
+                .recv()
+                .await
+                .expect("terminal ended without a report")
+            {
+                ShellEvent::Output(data) => {
+                    acknowledge(data.len());
+                    output.extend(data);
+                    if wanted.is_some_and(|wanted| {
+                        output.windows(wanted.len()).any(|w| w == wanted.as_bytes())
+                    }) {
+                        return (output, None);
+                    }
+                }
+                ShellEvent::Exit(exit) => return (output, Some(exit)),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "start the disposable servers with scripts/run-openssh-fixture.py"]
+async fn shares_one_transport_between_shells_and_sftp() {
+    fn variable(name: &str) -> String {
+        std::env::var(name).expect("run through scripts/run-openssh-fixture.py")
+    }
+    let log = variable("SLOP_FIXTURE_TARGET_LOG");
+    let logins = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .matches("Accepted publickey")
+            .count()
+    };
+    let session = SessionInfo {
+        id: "openssh-shared".into(),
+        host: "127.0.0.1".into(),
+        port: variable("SLOP_FIXTURE_TARGET_PORT").parse().unwrap(),
+        username: variable("SLOP_FIXTURE_USERNAME"),
+        ..Default::default()
+    };
+    let auth = AuthMethod::PublicKey {
+        key_path: variable("SLOP_FIXTURE_KEY").into(),
+        passphrase: None,
+    };
+    let fingerprint = variable("SLOP_FIXTURE_TARGET_FINGERPRINT");
+    let options = ConnectionOptions {
+        known_hosts: Some(
+            PathBuf::from(variable("SLOP_FIXTURE_KNOWN_HOSTS"))
+                .with_file_name("known_hosts_shared"),
+        ),
+        host_key_prompt: Some(HostKeyPrompt(Arc::new(move |question| {
+            let approved = question.fingerprint == fingerprint;
+            Box::pin(async move {
+                if approved {
+                    HostKeyDecision::TrustOnce
+                } else {
+                    HostKeyDecision::Reject
+                }
+            })
+        }))),
+        ..Default::default()
+    };
+    // Eight megabytes of every byte value, well past the flow control window.
+    let payload: Vec<u8> = (0..8 * 1024 * 1024_u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let source = PathBuf::from(variable("SLOP_FIXTURE_UPLOAD")).with_file_name("payload");
+    std::fs::write(&source, &payload).unwrap();
+
+    let mut manager = SessionManager::new();
+    let before = logins();
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        manager
+            .connect_with_options(session, auth, options, &HashMap::new())
+            .await
+            .unwrap();
+        let shells = manager.shells();
+        let mut first = Shell::open(&manager, "openssh-shared", "1").await.unwrap();
+        let mut second = Shell::open(&manager, "openssh-shared", "2").await.unwrap();
+        let sftp = manager.open_sftp_channel("openssh-shared").await.unwrap();
+        let sftp = SftpSession::new(sftp.into_stream()).await.unwrap();
+        // The fixture servers allow three sessions per connection.
+        assert!(matches!(
+            Shell::open(&manager, "openssh-shared", "3").await,
+            Err(SshError::ChannelLimit)
+        ));
+        assert_eq!(logins(), before + 1, "channels must share one login");
+        assert_eq!(
+            sftp.read(source.to_str().unwrap()).await.unwrap().len(),
+            payload.len()
+        );
+
+        let command = format!(
+            "exec /bin/sh -c \"stty raw -echo; printf 'BEG''IN'; cat '{}'; printf 'E''ND'; exit 3\"\n",
+            source.display()
+        );
+        shells
+            .write("openssh-shared", "1", command.into_bytes())
+            .unwrap();
+        let (output, exit) = first
+            .read(None, |bytes| shells.acknowledge("1", bytes))
+            .await;
+        let exit = exit.unwrap();
+        assert_eq!(exit.reason, ExitReason::Exited);
+        assert_eq!(exit.status, Some(3));
+        let start = output.windows(5).position(|w| w == b"BEGIN").unwrap() + 5;
+        let end = output.windows(3).rposition(|w| w == b"END").unwrap();
+        assert_eq!(end - start, payload.len());
+        assert_eq!(
+            Sha256::digest(&output[start..end]),
+            Sha256::digest(&payload)
+        );
+
+        // The second shell outlives the first and reports how it was killed.
+        shells
+            .write("openssh-shared", "2", b"echo al''ive\n".to_vec())
+            .unwrap();
+        second
+            .read(Some("alive"), |bytes| shells.acknowledge("2", bytes))
+            .await;
+        shells
+            .write(
+                "openssh-shared",
+                "2",
+                b"exec /bin/sh -c 'kill -TERM $$'\n".to_vec(),
+            )
+            .unwrap();
+        let (_, exit) = second
+            .read(None, |bytes| shells.acknowledge("2", bytes))
+            .await;
+        let exit = exit.unwrap();
+        assert_eq!(exit.reason, ExitReason::Signal);
+        assert_eq!(exit.signal.as_deref(), Some("TERM"));
+        sftp.close().await.unwrap();
+        manager.disconnect("openssh-shared").await.unwrap();
+    })
+    .await
+    .expect("OpenSSH fixture timed out");
 }

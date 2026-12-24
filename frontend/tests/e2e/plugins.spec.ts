@@ -40,6 +40,12 @@ test('runs a plugin only between consent and revocation', async ({ page }) => {
   await allow.focus()
   await page.keyboard.press('Enter')
   await expect(plugin.getByText('Enabled', { exact: true })).toBeVisible()
+  // The button that had the focus is gone, yet Escape still reaches the dialog.
+  await expect(allow).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.getByRole('button', { name: 'Open settings' }).click()
+  await tab.click()
   await command.click()
   await expect(page.getByText('Hello · Greeting: from the fixture')).toBeVisible()
 

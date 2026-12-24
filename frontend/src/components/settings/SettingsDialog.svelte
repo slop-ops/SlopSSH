@@ -10,6 +10,7 @@
   import { onDestroy } from 'svelte'
   import * as api from '$lib/api/invoke'
   import {
+    getTheme,
     setTheme,
     persistTheme,
     BUILTIN_THEMES,
@@ -95,6 +96,9 @@
     loading = true
     try {
       settings = await api.getSettings()
+      // What is shown now: new profiles store the older name "dark", and the
+      // theme button changes it without saving.
+      settings.theme = getTheme()
       shellError = ''
       settings.terminal_paste_warning ??= true
       settings.keyboard_shortcuts ??= ''
@@ -499,7 +503,11 @@
     gap: 4px;
   }
 
-  .field label,
+  .field label {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
   .field input[type="text"],
   .field input[type="number"],
   .field select {

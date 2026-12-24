@@ -121,6 +121,56 @@ def local_shell(env):
 
 
 @scenario
+def full_screen_programs(env):
+    """The alternate screen, cursor keys, resizing and control keys, as programs use them."""
+    window = STATE["app"]
+    home = app_home()
+    (home / "long.txt").write_text("".join(f"row-{n}\n" for n in range(1, 501)))
+    window.run("clear; echo before-the-programs")
+
+    ran = []
+    if shutil.which("less"):
+        window.run("less long.txt")
+        for _ in range(3):
+            window.key("Down", pause=0.1)
+        text = window.screen_text()
+        check("row-4\n" in text and "row-3\n" not in text, f"less did not scroll by rows: {text[:200]!r}")
+        check("before-the-programs" not in text, "less is not on the alternate screen")
+        window.shot("02-less")
+        window.key("q")
+        ran.append("less")
+    if shutil.which("nano"):
+        window.run("nano --ignorercfiles note.txt")
+        window.x.type("first")
+        window.key("Return")
+        window.x.type("second")
+        window.key("Up")
+        window.key("Home")
+        window.x.type("the ")
+        window.key("o", "Control_L")
+        window.key("Return")
+        window.key("x", "Control_L")
+        check((home / "note.txt").read_text() == "the first\nsecond\n",
+              f"nano saved {(home / 'note.txt').read_text()!r}")
+        ran.append("nano")
+
+    window.run("echo after-the-programs")
+    text = window.screen_text()
+    check(text.find("before-the-programs") >= 0 and "after-the-programs" in text and "row-4" not in text,
+          f"the shell's screen did not come back: {text[:300]!r}")
+    # Last, because top redraws the normal screen and leaves its output there.
+    if shutil.which("top"):
+        window.run("top -d 0.5")
+        time.sleep(1.5)
+        text = window.screen_text()
+        check("load average" in text and "PID" in text, f"top shows {text[:200]!r}")
+        window.shot("02-top")
+        window.key("q")
+        ran.append("top")
+    return "passed" if ran else "skipped: needs less, top or nano"
+
+
+@scenario
 def clipboard(env):
     window = STATE["app"]
     pasted = app_home() / "pasted"

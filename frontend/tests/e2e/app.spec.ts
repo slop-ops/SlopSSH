@@ -31,6 +31,9 @@ test('opens settings with the keyboard and dismisses it with Escape', async ({ p
   await page.keyboard.press('Enter')
   const dialog = page.getByRole('dialog', { name: 'Settings' })
   await expect(dialog).toBeVisible()
+  // A new profile stores the older theme name "dark".
+  await expect(dialog.getByLabel('Theme')).toHaveValue('jetbrains-dark')
+  await expect(dialog.locator('label', { hasText: 'Theme' })).toHaveCSS('border-top-style', 'none')
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
   await expect(settings).toBeFocused()

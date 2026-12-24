@@ -12,6 +12,9 @@ if (typeof document !== 'undefined') {
   })
 }
 
+/** Open dialogs, the topmost last. */
+const open: HTMLElement[] = []
+
 export function trapFocus(node: HTMLElement) {
   // A dialog may have focused one of its own fields before this runs.
   const active = document.activeElement
@@ -21,6 +24,16 @@ export function trapFocus(node: HTMLElement) {
     [...node.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => element.getClientRects().length > 0)
 
   function onKeyDown(event: KeyboardEvent) {
+    // A button that disappears when pressed takes the focus out of the dialog,
+    // which would then never see Escape. A native dialog above handles its own.
+    if (
+      event.key === 'Escape' && event.target === document.body &&
+      open.at(-1) === node && !document.querySelector('dialog[open]')
+    ) {
+      event.stopPropagation()
+      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      return
+    }
     if (event.key !== 'Tab') return
     // A dialog stacked above this one (host key, paste preview) owns Tab.
     const current = document.activeElement
@@ -43,10 +56,12 @@ export function trapFocus(node: HTMLElement) {
   if (preferred) preferred.focus()
   else if (!node.contains(document.activeElement)) focusable()[0]?.focus()
   document.addEventListener('keydown', onKeyDown, true)
+  open.push(node)
 
   return {
     destroy() {
       document.removeEventListener('keydown', onKeyDown, true)
+      open.splice(open.indexOf(node), 1)
       // After the DOM settles: the opener may only now be focusable again.
       queueMicrotask(() => {
         if (opener instanceof HTMLElement && opener.isConnected) opener.focus()

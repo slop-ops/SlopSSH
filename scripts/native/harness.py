@@ -388,6 +388,23 @@ class App:
         self.driver.wait()
 
 
+class FakeTray:
+    """A desktop tray on the private bus, so that closing the window can hide it."""
+
+    def __init__(self):
+        self.process = subprocess.Popen(
+            [sys.executable, "-B", str(Path(__file__).with_name("fake_tray.py"))],
+            stdout=subprocess.PIPE, text=True)
+        if self.process.stdout.readline().strip() != "ready":
+            self.stop()
+            raise RuntimeError("the fake tray did not start")
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+        self.process.wait()
+
+
 class Environment:
     """Xvfb, the SSH fixtures and the apps of one harness run."""
 
@@ -456,6 +473,7 @@ class Environment:
     def leftovers(self):
         """Processes that are not part of the harness itself."""
         mine = {os.getpid(), self.xvfb.pid if self.xvfb else -1}
+        mine.update(app.driver.pid for app in self.apps)
         for server in self.servers:
             mine.add(server.server.pid)
         found = {}

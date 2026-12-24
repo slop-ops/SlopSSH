@@ -64,7 +64,7 @@ impl CredentialBackend for FileBackend {
             });
         }
         let content = serde_json::to_string_pretty(&creds)?;
-        std::fs::write(&path, content)?;
+        crate::storage::write_atomic(&path, content.as_bytes())?;
         Ok(())
     }
 
@@ -87,7 +87,7 @@ impl CredentialBackend for FileBackend {
         creds.retain(|c| c.key != key);
         if creds.len() < before {
             let content = serde_json::to_string_pretty(&creds)?;
-            std::fs::write(&path, content)?;
+            crate::storage::write_atomic(&path, content.as_bytes())?;
         }
         Ok(())
     }

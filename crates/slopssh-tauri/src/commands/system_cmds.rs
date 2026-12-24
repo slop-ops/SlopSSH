@@ -292,3 +292,9 @@ pub fn x11_available() -> bool {
     #[cfg(not(unix))]
     false
 }
+
+/// Stored files that were recovered or are being left alone.
+#[tauri::command]
+pub fn storage_notices() -> Vec<slopssh_core::storage::Notice> {
+    slopssh_core::storage::notices()
+}

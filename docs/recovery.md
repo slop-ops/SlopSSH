@@ -21,7 +21,8 @@ Outside this directory: saved secrets are in the system keyring under the servic
 | File | Contents | Format version |
 |---|---|---|
 | `sessions.json` | Saved hosts and folders, proxy and jump host settings, credential references | Unversioned; the same shape as 0.5.2 |
-| `sessions.json.bak.1` to `.bak.5` | The previous five saves, `.1` newest | As above |
+| `<name>.bak.1` to `.bak.5` | For `sessions.json`, `settings.toml`, `snippets.json`: the previous five versions, `.1` newest | As the file |
+| `<name>.damaged-<time>` | A damaged file, as found | As found |
 | `settings.toml` | Settings and changed shortcuts | Unversioned. Changed shortcuts are stored as `"version": 2` |
 | `snippets.json` | Snippets | Unversioned |
 | `workspace.json` | Tabs, splits and titles. No terminal content or secrets | `"version": 2` |
@@ -52,12 +53,29 @@ It has no passwords or passphrases.
 3. Put the backup in its place and start the version that wrote it.
 4. Re-enter any password that is no longer in the keyring.
 
-### Hosts are missing or `sessions.json` is damaged
+### A damaged or unreadable file
 
-If `sessions.json` cannot be read, SlopSSH starts with an empty host list.
-**Do not add or edit a host first**: saving overwrites the file, after copying it
-to `.bak.1`. Quit, copy the whole directory, then copy the newest good
-`sessions.json.bak.N` over `sessions.json`.
+Every file above is written to a temporary sibling, synced and renamed into
+place, so a crash or a full disk leaves the previous version. A file that is a
+symbolic link stays a link; its target is replaced. Existing permissions are
+kept and new files are private to your user.
+
+`sessions.json`, `settings.toml` and `snippets.json` also keep their previous
+five versions as `<name>.bak.1` to `.bak.5`. If one of them cannot be parsed,
+SlopSSH shows a notice and:
+
+- keeps the damaged content as `<name>.damaged-<time>`, which is never rotated
+  or deleted;
+- loads the newest backup that can be parsed, and writes it back as `<name>`;
+- if no backup can be parsed, starts empty (settings: defaults) and leaves the
+  backups as they are during that run. Later runs rotate backups again, setting
+  an unparseable one aside instead of deleting it.
+
+If the file cannot be **read** (permissions, disk error), SlopSSH writes nothing
+to it until restarted, and saving reports an error. Fix the cause and restart.
+
+To go back to an earlier version yourself, quit, copy the directory, then copy
+the backup you want over the file.
 
 ### The layout was not restored
 

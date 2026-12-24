@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { storageNotices } from '$lib/stores/storage-notices.svelte'
   import Icon from '../common/Icon.svelte'
   import * as api from '$lib/api/invoke'
   import { t } from '$lib/utils/i18n'
@@ -40,6 +41,8 @@
     } catch {
       snippets = []
     }
+    // Reading them may have recovered the file.
+    void storageNotices.refresh()
   }
 
   let filtered = $derived(

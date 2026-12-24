@@ -180,10 +180,11 @@
       })
       if (disposed) { stopOutput(); return }
       listeners.push(stopOutput)
-      const stopExit = await listen<number | null>(`local-terminal-exit-${channelId}`, ({ payload }) => {
+      const stopExit = await listen<{ status: number | null, signal: string | null }>(`terminal-exit-${channelId}`, ({ payload }) => {
         exited = true
         connected = false
-        const status = payload === null ? 'Shell exited' : `Shell exited with status ${payload}`
+        const status = payload.signal !== null ? `Shell ended by signal ${payload.signal}`
+          : payload.status === null ? 'Shell exited' : `Shell exited with status ${payload.status}`
         scheduleWrite(`\r\n[${status}]\r\n`)
       })
       if (disposed) { stopExit(); return }

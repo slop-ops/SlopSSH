@@ -28,8 +28,10 @@ pub async fn list_remote_keys(
     session_id: String,
 ) -> Result<Vec<serde_json::Value>, String> {
     tracing::debug!(session_id = %session_id, "list_remote_keys");
-    let ssh_manager = state.ssh_manager.lock().await;
-    let handle = ssh_manager
+    let handle = state
+        .ssh_manager
+        .lock()
+        .await
         .get_handle(&session_id)
         .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?;
 
@@ -82,8 +84,10 @@ pub async fn deploy_public_key(
     public_key: String,
 ) -> Result<(), String> {
     tracing::info!(session_id = %session_id, "deploy_public_key");
-    let ssh_manager = state.ssh_manager.lock().await;
-    let handle = ssh_manager
+    let handle = state
+        .ssh_manager
+        .lock()
+        .await
         .get_handle(&session_id)
         .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?;
 

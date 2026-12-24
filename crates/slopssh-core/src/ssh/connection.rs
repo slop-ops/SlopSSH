@@ -126,6 +126,11 @@ pub enum SshError {
     /// Operation timed out.
     #[error("Timeout")]
     Timeout,
+    /// The server refused another channel on the shared connection.
+    #[error(
+        "The server refused to open another channel. Its MaxSessions limit may be reached: close a terminal or file view for this host and try again"
+    )]
+    ChannelLimit,
     /// Session is not connected.
     #[error("Not connected")]
     NotConnected,
@@ -181,6 +186,8 @@ pub struct ClientHandler {
     host_key_timeout: std::time::Duration,
     pub(crate) hop: Option<usize>,
     accepted_key: Option<ssh_key::PublicKey>,
+    /// Dropped with the connection task, which tells watchers the transport ended.
+    alive: Arc<tokio::sync::watch::Sender<()>>,
     /// Shared map for remote (-R) port forwarding routes.
     pub remote_forwards: RemoteForwardMap,
     /// X11 display used for X11 forwarding.
@@ -203,6 +210,7 @@ impl ClientHandler {
             host_key_timeout: std::time::Duration::from_secs(60),
             hop: None,
             accepted_key: None,
+            alive: Arc::default(),
             remote_forwards: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             #[cfg(unix)]
             x11_display: None,
@@ -226,11 +234,17 @@ impl ClientHandler {
             host_key_timeout: std::time::Duration::from_secs(60),
             hop: None,
             accepted_key: None,
+            alive: Arc::default(),
             remote_forwards,
             #[cfg(unix)]
             x11_display: None,
             host_key_check: Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default())),
         }
+    }
+
+    /// Resolves to an error once the connection task has dropped this handler.
+    pub(crate) fn closed_signal(&self) -> tokio::sync::watch::Receiver<()> {
+        self.alive.subscribe()
     }
 
     #[cfg(unix)]
@@ -250,6 +264,7 @@ impl ClientHandler {
             host_key_timeout: std::time::Duration::from_secs(60),
             hop: None,
             accepted_key: None,
+            alive: Arc::default(),
             remote_forwards,
             x11_display: Some(x11_display),
             host_key_check: Arc::new(tokio::sync::Mutex::new(HostKeyCheckResult::default())),
@@ -448,6 +463,7 @@ pub struct SshConnection {
     pub(crate) jump_handles: Vec<client::Handle<ClientHandler>>,
     pub(crate) session_info: SessionInfo,
     pub(crate) connected: bool,
+    pub(crate) closed: tokio::sync::watch::Receiver<()>,
     pub(crate) remote_forwards: RemoteForwardMap,
     #[cfg(unix)]
     #[allow(dead_code)]
@@ -558,6 +574,11 @@ impl SshConnection {
         .await
         .map_err(|_| SshError::Timeout)?
         .map_err(|error| SshError::ConnectionFailed(error.to_string()))?;
+        // Keystrokes are small packets; Nagle's algorithm would delay them.
+        if let Err(error) = socket.set_nodelay(true) {
+            tracing::debug!(%error, "Could not disable Nagle's algorithm");
+        }
+        let closed = handler.closed_signal();
         let mut session = checked_handshake(
             &host_key_check,
             client::connect_stream(Arc::new(config), socket, handler),
@@ -638,6 +659,7 @@ impl SshConnection {
             jump_handles: Vec::new(),
             session_info,
             connected: true,
+            closed,
             remote_forwards,
             #[cfg(unix)]
             x11_display,
@@ -730,7 +752,11 @@ impl SshConnection {
         .await
         .map_err(|_| SshError::Timeout)?
         .map_err(|error| SshError::ProxyError(error.to_string()))?;
+        if let Err(error) = tcp_stream.set_nodelay(true) {
+            tracing::debug!(%error, "Could not disable Nagle's algorithm");
+        }
 
+        let closed = handler.closed_signal();
         let mut session = checked_handshake(
             &host_key_check,
             client::connect_stream(Arc::new(config), tcp_stream, handler),
@@ -806,6 +832,7 @@ impl SshConnection {
             jump_handles: Vec::new(),
             session_info,
             connected: true,
+            closed,
             remote_forwards,
             #[cfg(unix)]
             x11_display,

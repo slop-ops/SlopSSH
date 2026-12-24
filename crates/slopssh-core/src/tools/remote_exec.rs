@@ -15,10 +15,7 @@ impl RemoteExecutor {
         command: &str,
         timeout_secs: u64,
     ) -> Result<CommandResult, SshError> {
-        let mut channel = handle
-            .channel_open_session()
-            .await
-            .map_err(|e| SshError::ChannelError(e.to_string()))?;
+        let mut channel = crate::ssh::channel::open_session_channel(handle).await?;
 
         channel
             .exec(true, command)

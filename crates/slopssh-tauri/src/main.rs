@@ -25,7 +25,7 @@ use commands::{
     search_remote_files, sftp_connect, sftp_disconnect, sftp_home, sftp_list_dir, sftp_mkdir,
     sftp_read_file, sftp_remove, sftp_rename, sftp_stat, sftp_write_file, signal_remote_process,
     ssh_close_shell, ssh_connect, ssh_disconnect, ssh_is_connected, ssh_open_shell,
-    ssh_resize_shell, ssh_write_shell, transfer_cancel, transfer_clear_completed,
+    ssh_resize_shell, ssh_write_shell, terminal_ack, transfer_cancel, transfer_clear_completed,
     transfer_download, transfer_list, transfer_upload, update_session, update_snippet,
     update_tray_tooltip,
 };
@@ -107,6 +107,7 @@ pub fn run() {
             ssh_write_shell,
             ssh_resize_shell,
             ssh_close_shell,
+            terminal_ack,
             decide_host_key,
             sftp_connect,
             sftp_disconnect,

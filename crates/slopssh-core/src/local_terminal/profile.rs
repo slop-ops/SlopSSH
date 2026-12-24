@@ -184,18 +184,17 @@ mod tests {
             &profile,
             80,
             24,
+            std::sync::Arc::default(),
             |_| {},
-            move |code| {
-                let _ = exit.send(code);
+            move |report| {
+                let _ = exit.send(report);
             },
         )
         .unwrap();
-        assert_eq!(
-            status
-                .recv_timeout(std::time::Duration::from_secs(3))
-                .unwrap(),
-            Some(0)
-        );
+        let report = status
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(report.status, Some(0));
         drop(terminal);
         std::fs::remove_dir_all(&directory).unwrap();
     }

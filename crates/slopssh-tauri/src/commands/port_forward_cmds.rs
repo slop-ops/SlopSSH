@@ -1,3 +1,4 @@
+use slopssh_core::ssh::port_forward::{ForwardDirection, ForwardEntry, PortForwardRule};
 use tauri::State;
 
 use crate::AppState;
@@ -23,51 +24,45 @@ pub async fn port_forward_start(
     );
 
     let rule = match direction.as_str() {
-        "local" => slopssh_core::ssh::port_forward::PortForwardRule::new_local(
-            &bind_host,
-            bind_port,
-            &target_host,
-            target_port,
-        ),
-        "remote" => slopssh_core::ssh::port_forward::PortForwardRule::new_remote(
-            &bind_host,
-            bind_port,
-            &target_host,
-            target_port,
-        ),
+        "local" => PortForwardRule::new_local(&bind_host, bind_port, &target_host, target_port),
+        "remote" => PortForwardRule::new_remote(&bind_host, bind_port, &target_host, target_port),
         _ => return Err("Invalid direction: must be 'local' or 'remote'".to_string()),
     };
 
     let forward_id = rule.id.clone();
 
-    match rule.direction {
-        slopssh_core::ssh::port_forward::ForwardDirection::Local => {
-            let handle = {
-                let ssh_manager = state.ssh_manager.lock().await;
-                ssh_manager
-                    .get_handle(&session_id)
-                    .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?
-            };
-            let mut pf = state.port_forward_manager.lock().await;
-            pf.start_local(handle, rule).map_err(|e| e.to_string())?;
+    let transport = state
+        .ssh_manager
+        .lock()
+        .await
+        .transport(&session_id)
+        .map_err(|_| format!("No SSH connection for session '{}'", session_id))?;
+
+    let entry = match rule.direction {
+        ForwardDirection::Local => ForwardEntry::local(transport.handle().clone(), &rule).await,
+        ForwardDirection::Remote => {
+            ForwardEntry::remote(
+                transport.handle().clone(),
+                &rule,
+                transport.remote_forwards().clone(),
+            )
+            .await
         }
-        slopssh_core::ssh::port_forward::ForwardDirection::Remote => {
-            let (handle, forward_map) = {
-                let ssh_manager = state.ssh_manager.lock().await;
-                let handle = ssh_manager
-                    .get_handle(&session_id)
-                    .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?;
-                let forward_map = ssh_manager
-                    .get_remote_forward_map(&session_id)
-                    .ok_or_else(|| format!("No SSH connection for session '{}'", session_id))?;
-                (handle, forward_map)
-            };
-            let mut pf = state.port_forward_manager.lock().await;
-            pf.start_remote(handle, rule, forward_map)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-    };
+    }
+    .map_err(|e| e.to_string())?;
+
+    let mut pf = state.port_forward_manager.lock().await;
+    let current = state.ssh_manager.lock().await.transport(&session_id);
+    if current.map(|current| current.generation()).ok() != Some(transport.generation()) {
+        // Dropping the entry stops the listener.
+        return Err("The SSH connection changed while starting the forward".into());
+    }
+    pf.insert(
+        forward_id.clone(),
+        session_id,
+        transport.generation(),
+        entry,
+    );
 
     Ok(forward_id)
 }
@@ -78,8 +73,13 @@ pub async fn port_forward_stop(
     forward_id: String,
 ) -> Result<(), String> {
     tracing::info!(forward_id = %forward_id, "port_forward_stop");
-    let mut pf = state.port_forward_manager.lock().await;
-    pf.stop(&forward_id).await.map_err(|e| e.to_string())
+    let entry = state
+        .port_forward_manager
+        .lock()
+        .await
+        .take(&forward_id)
+        .map_err(|e| e.to_string())?;
+    entry.cancel().await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

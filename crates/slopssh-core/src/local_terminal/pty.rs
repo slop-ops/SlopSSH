@@ -5,11 +5,21 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
+
+use crate::terminal::{
+    ExitReason, InputSender, LATENCY, TerminalControl, TerminalExit, input_queue,
+};
+
+/// Silence after the shell ended that counts as the end of its output, for when a
+/// background process keeps the PTY open.
+const DRAIN_IDLE: Duration = Duration::from_millis(200);
+/// Output still forwarded after the shell ended. The PTY buffer is far smaller.
+const DRAIN_LIMIT: usize = 1024 * 1024;
 
 #[cfg(windows)]
 fn default_shell() -> PathBuf {
@@ -53,24 +63,28 @@ fn default_shell() -> PathBuf {
 }
 
 pub struct LocalTerminalSession {
-    writer: Box<dyn Write + Send>,
+    input: InputSender,
     master: Box<dyn MasterPty + Send>,
     stop: mpsc::Sender<()>,
     cancelled: Arc<AtomicBool>,
+    control: Arc<TerminalControl>,
     #[cfg(all(test, windows))]
     child_pid: u32,
 }
 
 impl LocalTerminalSession {
+    /// Starts the shell. `on_exit` runs at most once, after all output, and not at
+    /// all once the session is dropped or `control` is silenced.
     pub fn new(
         profile: &super::profile::ShellProfile,
         cols: u16,
         rows: u16,
-        on_data: impl Fn(Vec<u8>) + Send + 'static,
-        on_exit: impl FnOnce(Option<u32>) + Send + 'static,
+        control: Arc<TerminalControl>,
+        on_data: impl FnMut(Vec<u8>) + Send + 'static,
+        on_exit: impl FnOnce(TerminalExit) + Send + 'static,
     ) -> Result<Self> {
         let (shell, command) = profile.command(default_shell())?;
-        Self::spawn(cols, rows, command, on_data, on_exit)
+        Self::spawn(cols, rows, command, control, on_data, on_exit)
             .map_err(|error| anyhow::anyhow!("Could not open {}: {error}", shell.display()))
     }
 
@@ -78,8 +92,9 @@ impl LocalTerminalSession {
         cols: u16,
         rows: u16,
         command: CommandBuilder,
-        on_data: impl Fn(Vec<u8>) + Send + 'static,
-        on_exit: impl FnOnce(Option<u32>) + Send + 'static,
+        control: Arc<TerminalControl>,
+        on_data: impl FnMut(Vec<u8>) + Send + 'static,
+        on_exit: impl FnOnce(TerminalExit) + Send + 'static,
     ) -> Result<Self> {
         let pair = native_pty_system().openpty(PtySize {
             rows,
@@ -99,7 +114,7 @@ impl LocalTerminalSession {
             unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?
         };
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let mut writer = pair.master.take_writer()?;
         let mut child = pair.slave.spawn_command(command)?;
         #[cfg(all(test, windows))]
         let child_pid = child
@@ -115,20 +130,37 @@ impl LocalTerminalSession {
         };
         drop(pair.slave);
 
+        // A child that stops reading blocks only this thread.
+        let (input, mut queued_input) = input_queue();
+        std::thread::spawn(move || {
+            while let Some(chunk) = queued_input.blocking_recv() {
+                let started = Instant::now();
+                if writer
+                    .write_all(&chunk.data)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+                chunk.written(started);
+            }
+        });
+
         let cancelled = Arc::new(AtomicBool::new(false));
-        let ignore_output = cancelled.clone();
-        let (output_done, output_finished) = mpsc::channel();
+        let stop_reading = cancelled.clone();
+        // Bounded, so a paused terminal holds back the shell through the PTY.
+        let (output, queued_output) = mpsc::sync_channel(16);
         std::thread::spawn(move || {
             let mut buffer = [0; 8192];
             loop {
+                if stop_reading.load(Ordering::Acquire) {
+                    break;
+                }
                 #[cfg(unix)]
                 {
                     use nix::poll::{PollFd, PollFlags, poll};
                     use std::os::fd::AsFd;
 
-                    if ignore_output.load(Ordering::Acquire) {
-                        break;
-                    }
                     let mut events = [PollFd::new(poll_fd.as_fd(), PollFlags::POLLIN)];
                     match poll(&mut events, 75u16) {
                         Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
@@ -138,26 +170,28 @@ impl LocalTerminalSession {
                 }
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
-                    Ok(n) if !ignore_output.load(Ordering::Acquire) => {
-                        on_data(buffer[..n].to_vec())
+                    Ok(n) => {
+                        tracing::trace!(target: LATENCY, bytes = n, "output receipt");
+                        // Fails after the exit report: leftover processes are drained.
+                        let _ = output.send(buffer[..n].to_vec());
                     }
-                    Ok(_) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
-            let _ = output_done.send(());
         });
 
         let (stop, stop_requested) = mpsc::channel();
-        let ignore_exit = cancelled.clone();
+        let (status, exit_status) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let exit = loop {
                 match child.try_wait() {
-                    Ok(Some(status)) => break Some(status.exit_code()),
+                    Ok(Some(status)) => break exit_report(&status),
                     Err(error) => {
                         tracing::warn!(%error, "Local shell status unavailable");
-                        break None;
+                        let mut exit = TerminalExit::new(ExitReason::Exited);
+                        exit.message = Some("Local shell status unavailable".into());
+                        break exit;
                     }
                     Ok(None) => {}
                 }
@@ -176,27 +210,31 @@ impl LocalTerminalSession {
             };
             #[cfg(windows)]
             drop(job);
-            // The Windows reader continues draining while ClosePseudoConsole releases the pipe.
-            // Unix can also reach EOF immediately when the shell exits.
-            let _ = output_finished.recv_timeout(Duration::from_millis(200));
-            if !ignore_exit.load(Ordering::Acquire) {
-                on_exit(exit);
-            }
+            let _ = status.send(exit);
+        });
+
+        let events = control.clone();
+        std::thread::spawn(move || {
+            deliver(&events, &queued_output, &exit_status, on_data, on_exit)
         });
 
         Ok(Self {
-            writer,
+            input,
             master: pair.master,
             stop,
             cancelled,
+            control,
             #[cfg(all(test, windows))]
             child_pid,
         })
     }
 
-    pub fn write(&mut self, data: &[u8]) -> Result<()> {
-        self.writer.write_all(data)?;
-        self.writer.flush()?;
+    /// Queues input without waiting for the shell to read it.
+    pub fn write(&self, data: &[u8]) -> Result<()> {
+        if self.control.is_silenced() {
+            anyhow::bail!("Local terminal has exited");
+        }
+        self.input.push(data.to_vec())?;
         Ok(())
     }
 
@@ -211,8 +249,72 @@ impl LocalTerminalSession {
     }
 }
 
+fn exit_report(status: &ExitStatus) -> TerminalExit {
+    match status.signal() {
+        Some(signal) => {
+            let mut exit = TerminalExit::new(ExitReason::Signal);
+            exit.signal = Some(signal.to_owned());
+            exit
+        }
+        None => {
+            let mut exit = TerminalExit::new(ExitReason::Exited);
+            exit.status = Some(status.exit_code());
+            exit
+        }
+    }
+}
+
+/// Forwards output under flow control and reports the exit after the last chunk.
+fn deliver(
+    control: &TerminalControl,
+    output: &Receiver<Vec<u8>>,
+    exit_status: &Receiver<TerminalExit>,
+    mut on_data: impl FnMut(Vec<u8>),
+    on_exit: impl FnOnce(TerminalExit),
+) {
+    let mut exit = None;
+    let mut drained = 0;
+    let mut last_output = Instant::now();
+    while !control.is_silenced() {
+        if exit.is_none() {
+            exit = exit_status.try_recv().ok();
+            if exit.is_some() {
+                last_output = Instant::now();
+            }
+        }
+        match output.recv_timeout(Duration::from_millis(50)) {
+            Ok(chunk) => {
+                let received = Instant::now();
+                control.wait_resumed();
+                if exit.is_some() {
+                    drained += chunk.len();
+                }
+                control.output(chunk, received, &mut on_data);
+                if drained > DRAIN_LIMIT {
+                    break;
+                }
+                last_output = Instant::now();
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if exit.is_some() && last_output.elapsed() >= DRAIN_IDLE {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                // Fails only when the session was dropped.
+                exit = exit.or_else(|| exit_status.recv().ok());
+                break;
+            }
+        }
+    }
+    if let Some(exit) = exit {
+        control.exit(|| on_exit(exit));
+    }
+}
+
 impl Drop for LocalTerminalSession {
     fn drop(&mut self) {
+        self.control.silence();
         self.cancelled.store(true, Ordering::Release);
         #[cfg(unix)]
         if let Some(group) = self
@@ -230,22 +332,30 @@ impl Drop for LocalTerminalSession {
     }
 }
 
+/// The identity of one launch. It gates that terminal's events from the moment
+/// the ID is reserved.
 #[derive(Clone, Default)]
-pub struct TerminalLaunch(Arc<AtomicBool>);
+pub struct TerminalLaunch(Arc<TerminalControl>);
 
 impl TerminalLaunch {
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.is_silenced()
+    }
+
+    pub fn control(&self) -> Arc<TerminalControl> {
+        self.0.clone()
     }
 
     fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.silence();
     }
 }
 
 struct TerminalSlot {
     launch: TerminalLaunch,
     session: Option<LocalTerminalSession>,
+    /// A resize that arrived while the shell was still starting.
+    pending_size: Option<(u16, u16)>,
 }
 
 #[derive(Default)]
@@ -258,16 +368,26 @@ impl LocalTerminalManager {
         Self::default()
     }
 
+    /// Reserves an ID. The ID of an exited terminal can be used again.
     pub fn reserve(&mut self, session_id: String) -> Result<TerminalLaunch> {
-        use std::collections::hash_map::Entry;
-        let Entry::Vacant(slot) = self.sessions.entry(session_id) else {
-            anyhow::bail!("Local terminal is already open or starting");
-        };
+        if let Some(slot) = self.sessions.get(&session_id) {
+            if !slot.launch.is_cancelled() {
+                anyhow::bail!("Local terminal is already open or starting");
+            }
+            if let Some(exited) = self.remove(&session_id) {
+                // Closing a PTY can block on Windows.
+                std::thread::spawn(move || drop(exited));
+            }
+        }
         let launch = TerminalLaunch::default();
-        slot.insert(TerminalSlot {
-            launch: launch.clone(),
-            session: None,
-        });
+        self.sessions.insert(
+            session_id,
+            TerminalSlot {
+                launch: launch.clone(),
+                session: None,
+                pending_size: None,
+            },
+        );
         Ok(launch)
     }
 
@@ -283,6 +403,11 @@ impl LocalTerminalManager {
         if !Arc::ptr_eq(&slot.launch.0, &launch.0) || slot.session.is_some() {
             return Err(session);
         }
+        if let Some((cols, rows)) = slot.pending_size.take()
+            && let Err(error) = session.resize(cols, rows)
+        {
+            tracing::warn!(%error, "Could not resize the new local terminal");
+        }
         slot.session = Some(session);
         Ok(())
     }
@@ -297,20 +422,32 @@ impl LocalTerminalManager {
         }
     }
 
-    pub fn write(&mut self, session_id: &str, data: &[u8]) -> Result<()> {
-        self.sessions
-            .get_mut(session_id)
-            .and_then(|slot| slot.session.as_mut())
-            .ok_or_else(|| anyhow::anyhow!("Local terminal session is not open"))?
-            .write(data)
-    }
-
-    pub fn resize(&self, session_id: &str, cols: u16, rows: u16) -> Result<()> {
+    pub fn write(&self, session_id: &str, data: &[u8]) -> Result<()> {
         self.sessions
             .get(session_id)
             .and_then(|slot| slot.session.as_ref())
             .ok_or_else(|| anyhow::anyhow!("Local terminal session is not open"))?
-            .resize(cols, rows)
+            .write(data)
+    }
+
+    pub fn resize(&mut self, session_id: &str, cols: u16, rows: u16) -> Result<()> {
+        let slot = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| anyhow::anyhow!("Local terminal session is not open"))?;
+        match &slot.session {
+            Some(session) => session.resize(cols, rows),
+            None => {
+                slot.pending_size = Some((cols, rows));
+                Ok(())
+            }
+        }
+    }
+
+    pub fn acknowledge(&self, session_id: &str, bytes: usize) {
+        if let Some(slot) = self.sessions.get(session_id) {
+            slot.launch.0.acknowledge(bytes);
+        }
     }
 
     pub fn remove(&mut self, session_id: &str) -> Option<LocalTerminalSession> {
@@ -354,22 +491,161 @@ mod registry_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::terminal::PAUSE_ABOVE;
+
+    fn start(
+        command: CommandBuilder,
+        on_data: impl FnMut(Vec<u8>) + Send + 'static,
+        on_exit: impl FnOnce(TerminalExit) + Send + 'static,
+    ) -> LocalTerminalSession {
+        LocalTerminalSession::spawn(80, 24, command, Arc::default(), on_data, on_exit).unwrap()
+    }
+
+    enum Event {
+        Output(Vec<u8>),
+        Exit(TerminalExit),
+    }
+
+    fn shell(script: &str) -> (LocalTerminalSession, mpsc::Receiver<Event>) {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", script]);
+        let (events, received) = mpsc::channel();
+        let exits = events.clone();
+        let terminal = start(
+            command,
+            move |bytes| {
+                let _ = events.send(Event::Output(bytes));
+            },
+            move |exit| {
+                let _ = exits.send(Event::Exit(exit));
+            },
+        );
+        (terminal, received)
+    }
+
+    /// Reads until nothing arrives for `quiet`, returning the output and any exit.
+    fn read_events(
+        events: &mpsc::Receiver<Event>,
+        quiet: Duration,
+        mut acknowledge: impl FnMut(usize),
+    ) -> (Vec<u8>, Option<TerminalExit>) {
+        let mut output = Vec::new();
+        while let Ok(event) = events.recv_timeout(quiet) {
+            match event {
+                Event::Output(bytes) => {
+                    acknowledge(bytes.len());
+                    output.extend(bytes);
+                }
+                Event::Exit(exit) => return (output, Some(exit)),
+            }
+        }
+        (output, None)
+    }
+
+    #[test]
+    fn output_pauses_without_acknowledgements_and_resumes_byte_exact() {
+        const BYTES: usize = 6 * 1024 * 1024;
+        let (terminal, events) = shell(&format!("head -c {BYTES} /dev/zero"));
+        let quiet = Duration::from_millis(600);
+        let (first, exit) = read_events(&events, quiet, |_| {});
+        assert!(exit.is_none(), "exit must wait for the paused output");
+        assert!(first.len() > PAUSE_ABOVE);
+        assert!(first.len() <= PAUSE_ABOVE + 8192);
+
+        terminal.control.acknowledge(first.len());
+        let control = terminal.control.clone();
+        let (rest, exit) = read_events(&events, Duration::from_secs(10), |bytes| {
+            control.acknowledge(bytes)
+        });
+        assert_eq!(exit.unwrap().status, Some(0));
+        assert_eq!(first.len() + rest.len(), BYTES);
+        assert!(first.iter().chain(&rest).all(|&byte| byte == 0));
+        assert!(terminal.write(b"late").is_err());
+    }
+
+    #[test]
+    fn closing_a_paused_terminal_is_prompt_and_silent() {
+        let (terminal, events) = shell("cat /dev/zero");
+        read_events(&events, Duration::from_millis(600), |_| {});
+        assert!(terminal.control.is_paused());
+        terminal.write(b"input is still accepted").unwrap();
+        terminal.resize(90, 20).unwrap();
+
+        let started = Instant::now();
+        drop(terminal);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(events.recv_timeout(Duration::from_secs(2)).is_err());
+    }
+
+    #[test]
+    fn exit_follows_output_even_when_a_background_process_keeps_the_pty() {
+        let (_terminal, events) = shell("sleep 30 & echo last-words; exit 4");
+        let (output, exit) = read_events(&events, Duration::from_secs(5), |_| {});
+        assert!(String::from_utf8_lossy(&output).contains("last-words"));
+        assert_eq!(exit.unwrap().status, Some(4));
+        assert!(events.recv_timeout(Duration::from_millis(500)).is_err());
+    }
+
+    #[test]
+    fn a_signalled_shell_reports_the_signal() {
+        let (_terminal, events) = shell("kill -TERM $$");
+        let (_, exit) = read_events(&events, Duration::from_secs(5), |_| {});
+        let exit = exit.unwrap();
+        assert_eq!(exit.reason, ExitReason::Signal);
+        assert!(exit.signal.is_some());
+        assert_eq!(exit.status, None);
+    }
+
+    #[test]
+    fn an_exited_terminal_id_can_be_reused() {
+        let mut manager = LocalTerminalManager::new();
+        let launch = manager.reserve("tab".into()).unwrap();
+        assert!(manager.reserve("tab".into()).is_err());
+        launch.control().exit(|| {});
+        let next = manager.reserve("tab".into()).unwrap();
+        assert!(!next.is_cancelled());
+    }
+
+    #[test]
+    fn a_resize_during_launch_applies_to_the_new_shell() {
+        let mut manager = LocalTerminalManager::new();
+        let launch = manager.reserve("tab".into()).unwrap();
+        manager.resize("tab", 123, 45).unwrap();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "read go; stty size"]);
+        let (send, output) = mpsc::channel();
+        let terminal = LocalTerminalSession::spawn(
+            80,
+            24,
+            command,
+            launch.control(),
+            move |bytes| {
+                let _ = send.send(bytes);
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert!(manager.complete("tab", &launch, terminal).is_ok());
+        manager.write("tab", b"\n").unwrap();
+        let mut seen = String::new();
+        while !seen.contains("45 123") {
+            let bytes = output.recv_timeout(Duration::from_secs(3)).unwrap();
+            seen.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
 
     #[test]
     fn local_pty_reports_the_real_exit_status() {
         let mut command = CommandBuilder::new("/bin/sh");
         command.args(["-c", "read value; exit 23"]);
         let (exit, status) = mpsc::channel();
-        let mut terminal = LocalTerminalSession::spawn(
-            80,
-            24,
+        let terminal = start(
             command,
             |_| {},
-            move |code| {
-                let _ = exit.send(code);
+            move |report| {
+                let _ = exit.send(report);
             },
-        )
-        .unwrap();
+        );
 
         terminal.resize(100, 30).unwrap();
         terminal
@@ -378,17 +654,16 @@ mod tests {
 ",
             )
             .unwrap();
-        assert_eq!(
-            status.recv_timeout(Duration::from_secs(3)).unwrap(),
-            Some(23)
-        );
+        let report = status.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(report.reason, ExitReason::Exited);
+        assert_eq!(report.status, Some(23));
     }
 
     #[test]
     fn closing_an_idle_local_pty_does_not_wait_for_output() {
         let mut command = CommandBuilder::new("/bin/sh");
         command.args(["-c", "read value"]);
-        let terminal = LocalTerminalSession::spawn(80, 24, command, |_| {}, |_| {}).unwrap();
+        let terminal = start(command, |_| {}, |_| {});
         let (closed, confirmation) = mpsc::channel();
         std::thread::spawn(move || {
             drop(terminal);
@@ -405,16 +680,13 @@ mod tests {
             let mut command = CommandBuilder::new("/bin/sh");
             command.args(["-c", r#"printf '%s\n' "$$"; read value"#]);
             let (send, receive) = mpsc::channel();
-            let terminal = LocalTerminalSession::spawn(
-                80,
-                24,
+            let terminal = start(
                 command,
                 move |bytes| {
                     let _ = send.send(bytes);
                 },
                 |_| {},
-            )
-            .unwrap();
+            );
 
             let mut output = Vec::new();
             while !output.contains(&b'\n') {
@@ -469,22 +741,21 @@ mod windows_tests {
         let mut command = CommandBuilder::new("cmd.exe");
         command.args(["/d", "/q", "/c", "set /p value= && exit /b 23"]);
         let (send, receive) = mpsc::channel();
-        let mut terminal = LocalTerminalSession::spawn(
+        let terminal = LocalTerminalSession::spawn(
             80,
             24,
             command,
+            Arc::default(),
             |_| {},
-            move |code| {
-                let _ = send.send(code);
+            move |report| {
+                let _ = send.send(report);
             },
         )
         .unwrap();
         terminal.resize(100, 30).unwrap();
         terminal.write(b"finish\r\n").unwrap();
-        assert_eq!(
-            receive.recv_timeout(Duration::from_secs(8)).unwrap(),
-            Some(23)
-        );
+        let report = receive.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert_eq!(report.status, Some(23));
     }
 
     #[test]
@@ -492,7 +763,9 @@ mod windows_tests {
         for _ in 0..100 {
             let mut command = CommandBuilder::new("cmd.exe");
             command.args(["/d", "/q", "/c", "set /p value="]);
-            let terminal = LocalTerminalSession::spawn(80, 24, command, |_| {}, |_| {}).unwrap();
+            let terminal =
+                LocalTerminalSession::spawn(80, 24, command, Arc::default(), |_| {}, |_| {})
+                    .unwrap();
             let handle = observe_process(terminal.child_pid);
             drop(terminal);
             assert_reaped(&handle);
@@ -507,10 +780,11 @@ mod windows_tests {
             r#"$null = [Console]::ReadLine(); $start = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\ping.exe", "-n 120 127.0.0.1"); $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $child = [Diagnostics.Process]::Start($start); [Console]::WriteLine("SLOP_CHILD_PID=" + $child.Id); $child.WaitForExit()"#,
         ]);
         let (on_data, output) = mpsc::channel();
-        let mut terminal = LocalTerminalSession::spawn(
+        let terminal = LocalTerminalSession::spawn(
             80,
             24,
             command,
+            Arc::default(),
             move |bytes| {
                 let _ = on_data.send(bytes);
             },

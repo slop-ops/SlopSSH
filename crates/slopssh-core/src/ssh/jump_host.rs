@@ -35,6 +35,19 @@ pub(crate) struct JumpConnection {
     pub target: client::Handle<ClientHandler>,
     pub hops: Vec<client::Handle<ClientHandler>>,
     pub key_check: Arc<tokio::sync::Mutex<HostKeyCheckResult>>,
+    pub closed: tokio::sync::watch::Receiver<()>,
+}
+
+/// Keep-alives let an idle connection notice that its peer is gone.
+fn config(options: &ConnectionOptions) -> client::Config {
+    client::Config {
+        keepalive_interval: options
+            .keep_alive_interval_secs
+            .map(std::time::Duration::from_secs),
+        keepalive_max: options.keep_alive_max_count as usize,
+        nodelay: true,
+        ..Default::default()
+    }
 }
 
 /// Establishes SSH connections through one or more jump hosts.
@@ -62,9 +75,10 @@ impl JumpHostTunnel {
             handler.progress = options.progress.clone();
             handler.hop = Some(i + 1);
             let handle = if let Some(previous) = hops.last() {
-                Self::connect_through_jump(previous, jump, jump_credentials, handler).await?
+                Self::connect_through_jump(previous, jump, jump_credentials, handler, options)
+                    .await?
             } else {
-                Self::connect_direct(jump, jump_credentials, handler).await?
+                Self::connect_direct(jump, jump_credentials, handler, options).await?
             };
 
             hops.push(handle);
@@ -89,18 +103,16 @@ impl JumpHostTunnel {
 
         let stream = channel.into_stream();
 
-        let config = client::Config {
-            ..Default::default()
-        };
         let mut handler = ClientHandler::new(target.host.clone(), target.port);
         handler.host_key_prompt = options.host_key_prompt.clone();
         handler.known_hosts = options.known_hosts.clone();
         handler.progress = options.progress.clone();
         let check = handler.host_key_check.clone();
         let progress = handler.progress.clone();
+        let closed = handler.closed_signal();
         let mut session = checked_handshake(
             &check,
-            client::connect_stream(Arc::new(config), stream, handler),
+            client::connect_stream(Arc::new(config(options)), stream, handler),
         )
         .await?;
 
@@ -111,6 +123,7 @@ impl JumpHostTunnel {
             target: session,
             hops,
             key_check: check,
+            closed,
         })
     }
 
@@ -119,15 +132,13 @@ impl JumpHostTunnel {
         jump: &JumpHost,
         jump_credentials: &HashMap<String, String>,
         handler: ClientHandler,
+        options: &ConnectionOptions,
     ) -> Result<client::Handle<ClientHandler>, SshError> {
-        let config = client::Config {
-            ..Default::default()
-        };
         let check = handler.host_key_check.clone();
         let progress = handler.progress.clone();
         let mut session = checked_handshake(
             &check,
-            client::connect(Arc::new(config), (&*jump.host, jump.port), handler),
+            client::connect(Arc::new(config(options)), (&*jump.host, jump.port), handler),
         )
         .await?;
 
@@ -143,6 +154,7 @@ impl JumpHostTunnel {
         jump: &JumpHost,
         jump_credentials: &HashMap<String, String>,
         handler: ClientHandler,
+        options: &ConnectionOptions,
     ) -> Result<client::Handle<ClientHandler>, SshError> {
         let channel = prev_handle
             .channel_open_direct_tcpip(&*jump.host, jump.port as u32, "127.0.0.1", 0)
@@ -156,14 +168,11 @@ impl JumpHostTunnel {
 
         let stream = channel.into_stream();
 
-        let config = client::Config {
-            ..Default::default()
-        };
         let check = handler.host_key_check.clone();
         let progress = handler.progress.clone();
         let mut session = checked_handshake(
             &check,
-            client::connect_stream(Arc::new(config), stream, handler),
+            client::connect_stream(Arc::new(config(options)), stream, handler),
         )
         .await?;
 

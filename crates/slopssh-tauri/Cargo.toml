@@ -19,5 +19,10 @@ russh-sftp = { workspace = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-shell = "2"
 
+# Both are already built for the window and tray.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+x11-dl = "2"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

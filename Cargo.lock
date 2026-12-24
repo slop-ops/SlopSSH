@@ -6360,6 +6360,7 @@ version = "0.5.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "gtk",
  "russh-sftp",
  "serde",
  "serde_json",
@@ -6371,6 +6372,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "x11-dl",
 ]
 
 [[package]]

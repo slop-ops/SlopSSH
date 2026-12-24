@@ -9,6 +9,7 @@ mod host_key_prompts;
 mod menu;
 mod quit;
 mod state;
+mod tray_host;
 
 use commands::{
     analyze_remote_directory, answer_auth_challenge, archive_create, archive_extract,
@@ -227,7 +228,7 @@ pub fn run() {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         save_window_bounds_on_close(&window_clone);
-                        if tray_available {
+                        if tray_available && tray_host::present() {
                             // Hidden, not closed: connections and unsaved work stay.
                             if let Some(state) = window_clone.try_state::<AppState>() {
                                 state.host_key_prompts.reject_pending();

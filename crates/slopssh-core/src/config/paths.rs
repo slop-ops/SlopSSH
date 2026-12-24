@@ -53,11 +53,6 @@ pub fn snippets_file() -> anyhow::Result<PathBuf> {
     Ok(config_dir()?.join("snippets.json"))
 }
 
-/// Returns the path to `tab_state.json` inside the config directory.
-pub fn tab_state_file() -> anyhow::Result<PathBuf> {
-    Ok(config_dir()?.join("tab_state.json"))
-}
-
 /// Returns the log output directory, creating it if necessary.
 ///
 /// Uses a `logs/` subdirectory next to the executable in portable mode,

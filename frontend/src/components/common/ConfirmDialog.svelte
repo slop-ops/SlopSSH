@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { trapFocus } from './focusTrap'
+
+  const uid = $props.id()
   let {
     open = $bindable(false),
     title = 'Confirm Action',
@@ -31,35 +34,30 @@
 </script>
 
 {#if open}
-  <div class="modal-backdrop" onclick={handleCancel} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- Clicking outside cancels; Escape and the buttons do so from the keyboard. -->
+  <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && handleCancel()} role="presentation">
     <div
       class="modal-card"
-      onclick={(e) => e.stopPropagation()}
-      role="dialog"
+      role="alertdialog"
       aria-modal="true"
+      aria-labelledby="{uid}-title"
+      aria-describedby="{uid}-message"
       tabindex="-1"
+      use:trapFocus
+      onkeydown={(e) => {
+        if (e.key !== 'Escape') return
+        e.stopPropagation()
+        handleCancel()
+      }}
     >
-      <div class="modal-header">
-        <h3 class:danger-title={isDanger}>{title}</h3>
-        <button type="button" class="close-btn" onclick={handleCancel} aria-label="Close">✕</button>
-      </div>
-
       <div class="modal-body">
-        <p>{message}</p>
+        <h3 id="{uid}-title" class:danger-title={isDanger}>{title}</h3>
+        <p id="{uid}-message">{message}</p>
       </div>
 
       <div class="modal-footer">
-        <button type="button" class="btn btn-cancel" onclick={handleCancel}>
-          {cancelLabel}
-        </button>
-        <button
-          type="button"
-          class="btn"
-          class:btn-danger={isDanger}
-          class:btn-primary={!isDanger}
-          onclick={handleConfirm}
-        >
+        <button type="button" class="btn" data-autofocus onclick={handleCancel}>{cancelLabel}</button>
+        <button type="button" class="btn" class:danger={isDanger} class:primary={!isDanger} onclick={handleConfirm}>
           {confirmLabel}
         </button>
       </div>
@@ -70,109 +68,53 @@
 <style>
   .modal-backdrop {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.65);
+    inset: 0;
+    background: rgb(0 0 0 / 55%);
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: var(--space-3);
     z-index: 10000;
   }
 
   .modal-card {
-    background: var(--bg-secondary, #1a1e27);
-    border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.12));
-    border-radius: 8px;
-    width: 400px;
-    max-width: 90vw;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
-    overflow: hidden;
-  }
-
-  .modal-header {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-  }
-
-  .modal-header h3 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text-primary, #ffffff);
-  }
-
-  .danger-title {
-    color: #f87171 !important;
-  }
-
-  .close-btn {
-    background: none;
-    border: none;
-    color: var(--text-secondary, #94a3b8);
-    cursor: pointer;
-    font-size: 12px;
+    flex-direction: column;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-m);
+    width: 400px;
+    max-width: 100%;
+    max-height: 100%;
+    overflow: auto;
+    box-shadow: var(--shadow-lg);
   }
 
   .modal-body {
-    padding: 16px;
-    font-size: 13px;
-    color: var(--text-primary, #e2e8f0);
+    padding: var(--space-4);
+    color: var(--text-primary);
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
-  .modal-body p {
+  h3 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--font-size-l);
+  }
+
+  .danger-title {
+    color: var(--error);
+  }
+
+  p {
     margin: 0;
   }
 
   .modal-footer {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 8px;
-    padding: 12px 16px;
-    border-top: 1px solid var(--border-primary, rgba(255, 255, 255, 0.08));
-    background: rgba(0, 0, 0, 0.15);
-  }
-
-  .btn {
-    padding: 6px 14px;
-    border-radius: 5px;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    border: none;
-    transition: all 0.15s ease;
-  }
-
-  .btn-cancel {
-    background: var(--bg-tertiary, #232834);
-    color: var(--text-secondary, #cbd5e1);
-  }
-
-  .btn-cancel:hover {
-    background: #2d3342;
-    color: #ffffff;
-  }
-
-  .btn-primary {
-    background: var(--accent-primary, #6366f1);
-    color: #ffffff;
-  }
-
-  .btn-primary:hover {
-    background: #4f46e5;
-  }
-
-  .btn-danger {
-    background: #dc2626;
-    color: #ffffff;
-  }
-
-  .btn-danger:hover {
-    background: #b91c1c;
+    gap: var(--space-2);
+    padding: 0 var(--space-4) var(--space-4);
   }
 </style>

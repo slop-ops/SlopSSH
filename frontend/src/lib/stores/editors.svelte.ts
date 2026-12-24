@@ -27,6 +27,13 @@ export function isDirty(buffer: Buffer): boolean {
   return buffer.document !== null && buffer.text !== buffer.saved
 }
 
+/** Buffers holding work that exists nowhere else. */
+export function dirtyBuffers(): { sessionId: string; path: string }[] {
+  return Object.entries(buffers)
+    .filter(([, buffer]) => isDirty(buffer))
+    .map(([sessionId, buffer]) => ({ sessionId, path: buffer.path }))
+}
+
 /** Opens a file. Returns `false` if another file has unsaved changes. */
 export function openBuffer(sessionId: string, path: string): boolean {
   const existing = buffers[sessionId]

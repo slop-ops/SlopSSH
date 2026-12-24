@@ -3,6 +3,7 @@
 // connects or sends input unless the user asked for it.
 
 import { SvelteSet } from 'svelte/reactivity'
+import { getBuffer } from '$lib/stores/editors.svelte'
 import { getTerminal } from '$lib/terminal/active'
 import type { View } from '$lib/commands/app'
 import type { SessionInfo } from '$lib/types'
@@ -56,8 +57,8 @@ export function createWorkspace(options: WorkspaceOptions) {
   const pendingCd = new Map<string, string>()
 
   let view = $state<View>('terminal')
-  /** Host shown by Files and Tools while a local pane has focus. */
-  let pickedHost = $state<string | null>(null)
+  /** A host chosen for Files and Tools, and the pane that had focus then. */
+  let shown = $state.raw<{ host: string; leafId: string | null | undefined } | null>(null)
   /** Hosts whose Files or Tools view has been opened and stays mounted. */
   const openedFiles = new SvelteSet<string>()
   const openedTools = new SvelteSet<string>()
@@ -282,15 +283,31 @@ export function createWorkspace(options: WorkspaceOptions) {
 
   // ------------------------------------------------------------ files and tools
 
-  /** The host Files and Tools show: the focused pane's, else the chosen one. */
+  /**
+   * The host Files and Tools show: one just asked for while focus has not moved,
+   * else the focused pane's, else (for a local pane) the last one asked for.
+   */
   function viewHost(): string | null {
     const leaf = focusedLeaf()
-    if (leaf?.profileId) return leaf.profileId
     // A chosen host stays through a lost connection, with its view and banner.
-    if (pickedHost && (statusOf(pickedHost) === 'connected' || openedFiles.has(pickedHost) || openedTools.has(pickedHost))) {
-      return pickedHost
-    }
-    return null
+    const available =
+      shown &&
+      (statusOf(shown.host) === 'connected' ||
+        openedFiles.has(shown.host) ||
+        openedTools.has(shown.host) ||
+        !!getBuffer(shown.host))
+    if (shown && available && shown.leafId === (leaf?.id ?? null)) return shown.host
+    return leaf?.profileId ?? (shown && available ? shown.host : null)
+  }
+
+  function choose(host: string) {
+    shown = { host, leafId: focusedLeaf()?.id ?? null }
+  }
+
+  function setView(next: View) {
+    view = next
+    // Back in the terminals, the focused pane decides again.
+    if (next === 'terminal' && shown) shown = { host: shown.host, leafId: undefined }
   }
 
   /** Mounts the view for the shown host once it is connected. */
@@ -302,7 +319,7 @@ export function createWorkspace(options: WorkspaceOptions) {
   }
 
   function requestFiles(profileId: string, kind: FileRequest['kind'], path: string) {
-    pickedHost = profileId
+    choose(profileId)
     fileRequests = { ...fileRequests, [profileId]: { kind, path, id: ++requestSequence } }
     view = 'files'
   }
@@ -320,7 +337,7 @@ export function createWorkspace(options: WorkspaceOptions) {
       return view
     },
     set view(next: View) {
-      view = next
+      setView(next)
     },
     focusedLeaf,
     hostLabel,
@@ -349,8 +366,11 @@ export function createWorkspace(options: WorkspaceOptions) {
     sendSnippet,
     viewHost,
     keepMounted,
-    pickHost(profileId: string) {
-      pickedHost = profileId
+    pickHost: choose,
+    /** Shows the Files view of a host, e.g. to get back to unsaved work. */
+    showFiles(profileId: string) {
+      choose(profileId)
+      view = 'files'
     },
     openedFiles,
     openedTools,

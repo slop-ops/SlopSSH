@@ -122,8 +122,14 @@ export function createConnections(api: ConnectionApi, events: ConnectionEvents) 
         events.failed(id, message)
         return false
       }
-      // Cancelled meanwhile, or the new connection already dropped.
-      if (stale() || dead.get(id) !== overBefore) return false
+      if (stale()) {
+        // Cancelled while it was being made: do not leave it open unseen.
+        // A newer attempt, if any, shares the same transport and keeps it.
+        if (!pending.has(id) && get(id).status !== 'connected') await api.disconnect(id).catch(() => {})
+        return false
+      }
+      // The new connection already dropped.
+      if (dead.get(id) !== overBefore) return false
       set(id, { status: 'connected', phase: null, error: null })
       events.connected(id)
       return true

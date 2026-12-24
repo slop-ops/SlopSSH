@@ -16,10 +16,12 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte'
+  import type { LeafState } from '$lib/workspace/store.svelte'
   import Icon from '../common/Icon.svelte'
+  import { dropSide } from '$lib/workspace/drag'
   import { t } from '$lib/utils/i18n'
   import type { WorkspaceStore } from '$lib/workspace/store.svelte'
-  import { computeLayout, leaves, DIVIDER_SIZE, type Divider, type Rect, type Size } from '$lib/workspace/tree'
+  import { computeLayout, leaves, DIVIDER_SIZE, type Divider, type Rect, type Side, type Size } from '$lib/workspace/tree'
 
   let {
     store,
@@ -27,6 +29,7 @@
     hostLabel = (leaf: Leaf) => (leaf.kind === 'local' ? t('workspace.localShell') : leaf.title),
     visible = true,
     onClosePane,
+    onPaneMenu,
   }: {
     store: WorkspaceStore
     /**
@@ -38,7 +41,17 @@
     /** False while another view covers the workspace. */
     visible?: boolean
     onClosePane?: (leafId: string) => void
+    onPaneMenu?: (leafId: string, x: number, y: number) => void
   } = $props()
+
+  const STATE_ICONS: Record<LeafState, string> = {
+    offline: 'offline',
+    connecting: 'loader',
+    live: 'check',
+    exited: 'info',
+    lost: 'alert',
+    failed: 'error',
+  }
 
   let width = $state(0)
   let height = $state(0)
@@ -98,6 +111,35 @@
     else store.closeLeaf(leafId)
   }
 
+  // Pointer events rather than HTML drag and drop, which the webview reserves for files.
+  let moving = $state.raw<{ leafId: string; x: number; y: number; target: string | null; side: Side } | null>(null)
+
+  function startMove(event: PointerEvent, leafId: string) {
+    if (event.button !== 0 || (event.target as Element).closest('button')) return
+    const header = event.currentTarget as HTMLElement
+    header.setPointerCapture(event.pointerId)
+    moving = { leafId, x: event.clientX, y: event.clientY, target: null, side: 'right' }
+  }
+
+  function moveOver(event: PointerEvent) {
+    if (!moving) return
+    // A few pixels of slack so that a click is not a drag.
+    if (!moving.target && Math.hypot(event.clientX - moving.x, event.clientY - moving.y) < 6) return
+    const pane = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-leaf-id]')
+    const target = pane && root.contains(pane) && pane.dataset.leafId !== moving.leafId ? pane : null
+    moving = {
+      ...moving,
+      target: target?.dataset.leafId ?? null,
+      side: target ? dropSide(target.getBoundingClientRect(), event.clientX, event.clientY) : moving.side,
+    }
+  }
+
+  function endMove() {
+    const done = moving
+    moving = null
+    if (done?.target) store.move(done.leafId, done.target, done.side)
+  }
+
   function dragTo(event: PointerEvent, divider: Divider) {
     if (dragging !== divider.splitId) return
     const origin = root.getBoundingClientRect()
@@ -136,6 +178,8 @@
   }
 </script>
 
+<svelte:window onkeydown={(event) => event.key === 'Escape' && moving && (moving = null)} />
+
 <div class="split-view" bind:this={root} bind:clientWidth={width} bind:clientHeight={height}>
   {#each panes as pane (pane.leaf.id)}
     {@const runtime = store.runtimeOf(pane.leaf.id)}
@@ -147,6 +191,7 @@
       class:focused={pane.focused && pane.multiple}
       style={box(pane.rect)}
       data-leaf-id={pane.leaf.id}
+      data-focused={pane.focused || undefined}
       role={pane.multiple ? 'group' : undefined}
       aria-label={pane.multiple
         ? t('workspace.paneLabel', { host: label, state: t(`workspace.state.${runtime.state}`) })
@@ -155,20 +200,52 @@
       onfocusin={() => pane.visible && store.focus(pane.leaf.id)}
     >
       {#if pane.multiple}
-        <div class="header">
+        <!-- Dragging the header is a shortcut; pane.move commands do it from the keyboard. -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="header"
+          onpointerdown={(event) => startMove(event, pane.leaf.id)}
+          onpointermove={moveOver}
+          onpointerup={endMove}
+          onpointercancel={() => (moving = null)}
+          oncontextmenu={(event) => {
+            event.preventDefault()
+            onPaneMenu?.(pane.leaf.id, event.clientX, event.clientY)
+          }}
+        >
           <span class="host" title={label}>{label}</span>
-          <span class="state {runtime.state}">{t(`workspace.state.${runtime.state}`)}</span>
+          <span class="state {runtime.state}">
+            <Icon name={STATE_ICONS[runtime.state]} size={12} />
+            {t(`workspace.state.${runtime.state}`)}
+          </span>
+          {#if onPaneMenu}
+            <button
+              type="button"
+              class="icon-button"
+              aria-haspopup="menu"
+              aria-label={t('shell.pane.actions', { host: label })}
+              title={t('shell.pane.actions', { host: label })}
+              onclick={(event) => {
+                const box = event.currentTarget.getBoundingClientRect()
+                onPaneMenu(pane.leaf.id, box.left, box.bottom + 2)
+              }}
+            >
+              <Icon name="more" size={14} />
+            </button>
+          {/if}
           <button
             type="button"
+            class="icon-button"
             aria-label={t(pane.zoomed ? 'workspace.unzoomPane' : 'workspace.zoomPane', { host: label })}
             title={t(pane.zoomed ? 'workspace.unzoomPane' : 'workspace.zoomPane', { host: label })}
             aria-pressed={pane.zoomed}
             onclick={() => store.toggleZoom(pane.leaf.id)}
           >
-            <span aria-hidden="true">⤢</span>
+            <Icon name={pane.zoomed ? 'minimize' : 'maximize'} size={12} />
           </button>
           <button
             type="button"
+            class="icon-button"
             aria-label={t('workspace.closePane', { host: label })}
             title={t('workspace.closePane', { host: label })}
             onclick={() => close(pane.leaf.id)}
@@ -187,6 +264,9 @@
           hostLabel: label,
         })}
       </div>
+      {#if moving?.target === pane.leaf.id}
+        <div class="drop {moving.side}"><span>{t('shell.pane.move')}</span></div>
+      {/if}
     </div>
   {/each}
 
@@ -221,7 +301,7 @@
             {t('workspace.notice.backup', { path: store.notice.backupPath })}
           {/if}
         </span>
-        <button type="button" onclick={() => store.dismissNotice()}>{t('workspace.notice.dismiss')}</button>
+        <button type="button" class="btn" onclick={() => store.dismissNotice()}>{t('workspace.notice.dismiss')}</button>
       {:else}
         <span>{t('workspace.notice.saveFailed')}</span>
       {/if}
@@ -264,14 +344,22 @@
   .header {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-2);
     flex: none;
-    padding: 2px 6px;
-    font-size: 11px;
+    padding: 1px var(--space-1) 1px var(--space-2);
+    font-size: var(--font-size-xs);
     background: var(--bg-secondary);
     border-bottom: 1px solid var(--border-primary);
     color: var(--text-primary);
     white-space: nowrap;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .header .icon-button {
+    height: 22px;
+    min-width: 22px;
   }
 
   .host {
@@ -283,11 +371,53 @@
   }
 
   .state {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
     color: var(--text-secondary);
   }
 
-  .state.lost {
-    color: var(--error);
+  .state.live {
+    color: var(--state-connected);
+  }
+
+  .state.connecting {
+    color: var(--state-connecting);
+  }
+
+  .state.lost,
+  .state.failed {
+    color: var(--state-lost);
+  }
+
+  .drop {
+    position: absolute;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent-bg);
+    border: 2px dashed var(--accent-text);
+    color: var(--text-primary);
+    font-size: var(--font-size-s);
+    pointer-events: none;
+    inset: 0;
+  }
+
+  .drop.left {
+    right: 50%;
+  }
+
+  .drop.right {
+    left: 50%;
+  }
+
+  .drop.top {
+    bottom: 50%;
+  }
+
+  .drop.bottom {
+    top: 50%;
   }
 
   .body {
@@ -297,26 +427,8 @@
     position: relative;
   }
 
-  button {
-    display: inline-flex;
-    align-items: center;
-    background: transparent;
-    border: 0;
-    border-radius: 3px;
-    padding: 2px 4px;
-    color: var(--text-secondary);
-    cursor: pointer;
-    font: inherit;
-  }
-
-  button:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  button:focus-visible,
   .divider:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
   }
 

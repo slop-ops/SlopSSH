@@ -104,6 +104,38 @@ describe('workspace store', () => {
     expect(store.reopenTab()).toBeNull()
   })
 
+  it('cycles tabs both ways and keeps a bounded reopen history', async () => {
+    const { store } = setup()
+    await store.load()
+    for (let i = 0; i < 25; i++) store.newTab(local)
+    store.selectTab(0)
+    store.previousTab()
+    expect(store.activeTabId).toBe(store.tabs.at(-1)!.id)
+    store.nextTab()
+    expect(store.activeTabId).toBe(store.tabs[0].id)
+    while (store.tabs.length) store.closeTab()
+    let reopened = 0
+    while (store.reopenTab()) reopened++
+    expect(reopened).toBe(20)
+  })
+
+  it('duplicates a tab with new ids, new local shells and offline remote panes', async () => {
+    const { store } = setup()
+    await store.load()
+    const remote = store.newTab(ssh('prod'))!
+    store.split('right', local)
+    store.start(remote, 'conn')
+    const original = store.activeTab!
+    store.duplicateTab()
+    const copy = store.activeTab!
+    expect(store.tabs.map((tab) => tab.id)).toEqual([original.id, copy.id])
+    const [copiedRemote, copiedLocal] = leaves(copy.root)
+    expect(copiedRemote.id).not.toBe(remote)
+    expect(copiedRemote.terminalId).not.toBe(leaves(original.root)[0].terminalId)
+    expect(store.runtimeOf(copiedRemote.id)).toMatchObject({ state: 'offline', channelId: null })
+    expect(store.runtimeOf(copiedLocal.id).channelId).toBeTruthy()
+  })
+
   it('moves a pane between tabs without touching its runtime', async () => {
     const { store } = setup()
     await store.load()

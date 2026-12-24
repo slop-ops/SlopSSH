@@ -413,7 +413,7 @@
 
   .pid-cell {
     font-weight: 600;
-    color: var(--accent-primary, #818cf8);
+    color: var(--accent-text);
     width: 70px;
   }
 

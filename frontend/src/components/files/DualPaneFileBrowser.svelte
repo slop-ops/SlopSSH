@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import FilePane from './FilePane.svelte'
   import FileEditor from './FileEditor.svelte'
   import ConflictDialog from './ConflictDialog.svelte'
@@ -15,11 +16,14 @@
   let {
     sessionId,
     requestedPath,
+    requestedFile,
     onOpenTerminal,
   }: {
     sessionId: string
     /** A remote directory another view asked to show. */
     requestedPath?: string
+    /** A remote file another view asked to edit; a new object asks again. */
+    requestedFile?: { path: string }
     onOpenTerminal?: (sessionId: string, dir: string) => void
   } = $props()
 
@@ -130,7 +134,12 @@
     else download(selected)
   }
 
-  function openFile(file: FileItem) {
+  $effect(() => {
+    const file = requestedFile
+    if (file) untrack(() => openFile(file))
+  })
+
+  function openFile(file: { path: string }) {
     if (openBuffer(sessionId, file.path)) editing = true
     else {
       editing = true
@@ -265,8 +274,8 @@
   }
 
   .toggle-btn.active {
-    background: var(--accent-primary, #6366f1);
-    color: #ffffff;
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 
   .btn-icon {
@@ -298,25 +307,25 @@
   }
 
   .upload-btn {
-    background: rgba(16, 185, 129, 0.15);
-    color: #10b981;
+    background: transparent;
+    color: var(--success);
     border-color: rgba(16, 185, 129, 0.3);
   }
 
   .upload-btn:hover {
-    background: #10b981;
-    color: #ffffff;
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 
   .download-btn {
-    background: rgba(59, 130, 246, 0.15);
-    color: #3b82f6;
+    background: transparent;
+    color: var(--accent-text);
     border-color: rgba(59, 130, 246, 0.3);
   }
 
   .download-btn:hover {
-    background: #3b82f6;
-    color: #ffffff;
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 
   .panes-container {

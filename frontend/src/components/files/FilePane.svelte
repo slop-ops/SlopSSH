@@ -737,14 +737,14 @@
   }
 
   .remote-badge {
-    background: rgba(16, 185, 129, 0.15);
-    color: #10b981;
+    background: transparent;
+    color: var(--success);
     border: 1px solid rgba(16, 185, 129, 0.3);
   }
 
   .local-badge {
-    background: rgba(59, 130, 246, 0.15);
-    color: #3b82f6;
+    background: transparent;
+    color: var(--accent-text);
     border: 1px solid rgba(59, 130, 246, 0.3);
   }
 
@@ -781,8 +781,8 @@
   }
 
   .nav-btn.active {
-    background: var(--accent-primary, #6366f1);
-    color: #ffffff;
+    background: var(--accent-solid);
+    color: var(--on-accent);
   }
 
   .home-icon {

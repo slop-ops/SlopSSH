@@ -76,7 +76,8 @@ test('validates and saves a custom local shell profile', async ({ page }) => {
 
 test('recovers from a missing local shell with the system shell', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('button', { name: 'Open Local Terminal', exact: true }).click()
+  // The empty state's button; the session list has its own "Local shell" row.
+  await page.getByRole('main').getByRole('button', { name: 'Local shell', exact: true }).click()
   const error = page.getByText('The configured shell is unavailable', { exact: true })
   await expect(error).toBeVisible()
   await page.getByRole('button', { name: 'Open system shell', exact: true }).click()
